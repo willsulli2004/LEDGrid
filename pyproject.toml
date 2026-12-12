@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ledgrid"
+version = "0.1.0"
+description = "15x10 WS2811 smart display for Home Assistant (Raspberry Pi 5)"
+requires-python = ">=3.11"
+dependencies = [
+    "paho-mqtt>=2.0",
+    "tzdata; sys_platform == 'win32'",
+]
+
+[project.optional-dependencies]
+# On the Pi only: the LED driver.
+pi = [
+    "adafruit-blinka",
+    "adafruit-circuitpython-neopixel",
+    "Adafruit-Blinka-Raspberry-Pi5-Neopixel",
+]
+dev = ["pytest"]
+
+[project.scripts]
+ledgrid = "ledgrid.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["ledgrid*"]

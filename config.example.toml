@@ -1,0 +1,33 @@
+# Copy to config.toml and edit. The MQTT address and login go in .env, not here.
+
+pin = "D18"                 # data pin (board.D18 = GPIO18)
+fps = 40
+
+# Brightness cap, 0 to 1. Home Assistant's brightness slider works under this.
+max_brightness = 0.5
+
+# Current limit for the whole grid, in amps. Frames that would draw more are
+# dimmed. 1.0 is for bulbs powered from the Pi's 5V pin. With a separate 5V
+# supply wired to the bulbs, set this to about 80% of that supply's rating.
+max_amps = 1.0
+ma_per_bulb = 60.0          # one bulb at full white
+idle_ma_per_bulb = 1.0
+
+primary_color = [255, 120, 0]
+default_effect = "rainbow"
+shuffle_exclude = ["solid"]   # patterns the "shuffle" effect skips
+timezone = "America/Los_Angeles"
+clock_layout = "inline"     # first-run default only; afterwards set it in Home Assistant
+clock_24h = false           # first-run default only
+
+# The Smart Home Hub, whose alarms and timers the grid shows.
+hub_topic_prefix = "hub"
+alarm_timeout_minutes = 35         # stop showing an alarm if the hub's stop never arrives
+timer_ring_timeout_minutes = 30    # the same for a finished timer
+
+state_file = "state/state.json"   # what was showing, kept across restarts
+control_port = 8765               # the `ledgrid` commands reach the daemon here (this machine only)
+
+device_id = "ledgrid"
+device_name = "LED Grid"
+discovery_prefix = "homeassistant"

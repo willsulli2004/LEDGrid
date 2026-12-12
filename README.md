@@ -1,0 +1,245 @@
+# LED Grid
+
+A 15×10 smart display made of 150 WS2811 bulbs on a Raspberry Pi 5, controlled from Home Assistant
+over MQTT.
+
+Status: **Part 1 (Home Assistant integration) and Part 2 (44 patterns, palettes, speed, shuffle) are
+built. Part 3 is built on the grid side:** clock options, and showing the Smart Home Hub's alarms and
+timers. The alarms work with the hub as it is. The timer countdown needs the hub to publish
+`hub/timer/state`, which is a Smart Home Hub milestone (see "Following the Smart Home Hub").
+
+## How it works
+
+One daemon (`ledgrid run`) owns the LEDs. Nothing else touches the strip.
+
+- A fixed-rate loop (40 frames a second) draws whatever is showing.
+- Priority, highest first: alarm ringing → timer finished → a number shown for a few seconds → a
+  timer counting down → the mode you chose (effect, clock, number). Alarms and a finished timer show
+  even when the display is switched off; a countdown shows only while it is on. When they end, what
+  was showing before comes back.
+- The grid sets no alarms or timers. It shows the Smart Home Hub's.
+- Every frame goes through gamma correction, then brightness (your setting, under the cap in the
+  config), then the current limiter.
+- What was showing is saved in `state/state.json`, so it comes back after a restart.
+
+| File | What it holds |
+|---|---|
+| `ledgrid/layout.py` | bulb positions (`xy_to_index`) |
+| `ledgrid/grid.py` | frame buffer, and the outputs: real bulbs, terminal preview, none |
+| `ledgrid/power.py` | current limiter |
+| `ledgrid/patterns/` | the patterns and their registry |
+| `ledgrid/palettes.py`, `ledgrid/noise.py` | colour palettes and smooth noise for the patterns |
+| `ledgrid/digits.py` | digit font, numbers, clocks |
+| `ledgrid/modes.py` | what shows when (priority) |
+| `ledgrid/hub.py` | follows the Smart Home Hub's alarm and timer messages |
+| `ledgrid/engine.py` | the display's state, commands, drawing |
+| `ledgrid/mqtt.py` | Home Assistant discovery, state and commands |
+| `ledgrid/daemon.py` | the main loop |
+| `ledgrid/__main__.py` | the `ledgrid` command |
+
+## Power: read this first
+
+150 bulbs at full white draw about 9 A. The Pi's 5V pins cannot supply that.
+
+- `max_amps` in the config is the limit for the whole grid. Frames that would draw more are dimmed.
+- The default is **1.0 A**, for bulbs powered from the Pi's 5V pin. Do not raise it on that wiring.
+- With a separate 5V supply wired to the bulbs (ground shared with the Pi), set `max_amps` to about
+  80% of the supply's rating.
+- The estimate assumes 60 mA per bulb at full white. It is an estimate, not a measurement.
+
+## Try it on a laptop (no hardware)
+
+    python -m venv .venv
+    .venv\Scripts\pip install -e .[dev]        (Linux/macOS: .venv/bin/pip)
+    .venv\Scripts\ledgrid run --sim --no-mqtt
+
+That previews the grid in the terminal (it needs a truecolor terminal, such as Windows Terminal). In a
+second terminal, control it:
+
+    ledgrid patterns
+    ledgrid effect fire          (any pattern name, or "shuffle")
+    ledgrid speed 1.5
+    ledgrid palette ocean
+    ledgrid clock
+    ledgrid number 42 --seconds 5
+    ledgrid color ff8800
+    ledgrid brightness 128
+    ledgrid off
+
+These commands reach the daemon on the same machine only (`control_port` in the config). Tests:
+`python -m pytest`.
+
+`ledgrid bench` draws every pattern 240 times and prints the average and worst time per frame. It
+covers the drawing, gamma, brightness and current limiter, but not the write to the bulbs; the
+daemon's once-a-minute log line covers the whole frame.
+
+## Setup on the Pi
+
+Starting from Raspberry Pi OS Lite 64-bit (Bookworm) with SSH working.
+
+1. Copy this folder to the Pi as `~/ledgrid` (for example `scp -r` from the PC, or `git clone`).
+2. Create the environment and install:
+
+       cd ~/ledgrid
+       python3 -m venv .venv
+       .venv/bin/pip install -e .[pi]
+
+   If `~/ledgrid/.venv` already exists with the Adafruit driver in it, only the last line is needed.
+3. Copy the settings files and fill them in:
+
+       cp config.example.toml config.toml
+       cp .env.example .env
+       chmod 600 .env
+       nano .env
+
+   `.env` holds the broker address and the grid's MQTT login. `config.toml` and `.env` are never
+   committed.
+4. In Home Assistant, add a login for the grid: **Settings → Add-ons → Mosquitto broker →
+   Configuration → Logins**, a new entry with the username `ledgrid` and a password of your choice,
+   then restart the add-on. Put the same password in `.env`.
+5. Try it by hand first: `.venv/bin/ledgrid run -v`. The log should say
+   `connected to the MQTT broker`. Stop it with Ctrl+C; the bulbs go dark.
+6. Install the service: `bash deploy/install-service.sh`. It runs as your user, starts on boot,
+   restarts on failure and blanks the bulbs when stopped. It also adds the udev rule that lets the
+   `gpio` group use `/dev/pio0`. Log out and back in once if you were not in the `gpio` group.
+
+Useful commands: `journalctl -u ledgrid -f` (log), `sudo systemctl restart ledgrid`,
+`sudo systemctl stop ledgrid`. Once a minute the log reports the frame time and whether the current
+limiter is dimming.
+
+## Config file
+
+`config.toml` (copy of `config.example.toml`):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `pin` | `"D18"` | data pin (`board.D18` = GPIO18) |
+| `fps` | `40` | frames a second |
+| `max_brightness` | `0.5` | hard cap, 0–1; Home Assistant's slider works under it |
+| `max_amps` | `1.0` | current limit for the whole grid (see Power) |
+| `ma_per_bulb`, `idle_ma_per_bulb` | `60`, `1` | what the current estimate assumes |
+| `primary_color` | orange | the colour before Home Assistant sets one |
+| `default_effect` | `"rainbow"` | the effect before Home Assistant picks one |
+| `shuffle_exclude` | `["solid"]` | patterns the `shuffle` effect skips |
+| `timezone` | `"America/Los_Angeles"` | the clock's time zone, whatever the Pi's own is |
+| `clock_layout`, `clock_24h` | `"inline"`, `false` | first-run defaults; afterwards set in Home Assistant |
+| `hub_topic_prefix` | `"hub"` | where the Smart Home Hub publishes (`hub/alarm/...`, `hub/timer/state`) |
+| `alarm_timeout_minutes`, `timer_ring_timeout_minutes` | `35`, `30` | stop showing an alarm or a timer ring if the hub's stop never arrives |
+| `state_file` | `"state/state.json"` | where the last state is kept |
+| `control_port` | `8765` | local port for the `ledgrid` commands |
+| `device_id`, `device_name`, `discovery_prefix` | `ledgrid`, `LED Grid`, `homeassistant` | MQTT names |
+
+`.env`: `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`.
+
+## Home Assistant entities
+
+The device **LED Grid** appears by itself under **Settings → Devices & services → MQTT** when the
+daemon connects. Nothing in Home Assistant's config needs to change.
+
+| Entity | Type | What it does |
+|---|---|---|
+| LED Grid | light | on/off, brightness, colour, and the effect list (`shuffle` plus every pattern in the registry). Picking an effect switches to effect mode. The colour is used by the clock, numbers and patterns marked "uses the chosen colour" (`ledgrid patterns` lists which). |
+| Effect | select | the same effect list as a dropdown on the device page. Picking one switches the display on and to effect mode. |
+| Effect speed | number | 0.2 to 3; 1 is normal. Applies to effects only. |
+| Palette | select | the colours for patterns marked "uses the palette" (17 of them: `ledgrid patterns` lists which). It is greyed out (unavailable) while the current effect has fixed colours; it is also greyed out during `shuffle`, which picks a random palette for each palette pattern and leaves your own choice alone. |
+| Shuffle interval | number | seconds each pattern shows in the `shuffle` effect. Which patterns it skips is `shuffle_exclude` in the config. |
+| Mode | select | `effect`, `clock`, `number`, `off`. `off` is the same as switching the light off; switching it on again returns to the last mode. |
+| Number | number | the number to show, −999 to 9999. Setting it shows it. |
+| Number display time | number | seconds a number stays before the display goes back; `0` = it stays (switches to number mode). |
+
+| Clock layout | select | `inline` (H:MM) or `stacked` (hours over minutes). |
+| Clock 24-hour | switch | 24-hour or 12-hour clock. |
+| Clock colour | select | `light colour` (the light's colour, with minutes in the opposite hue) or `rainbow`. Also used by the timer countdown. |
+| Show hub timers / Show hub alarms | switch | whether the grid shows the hub's timers and alarms. Both on by default. |
+| Alert | switch | on shows the alarm display until switched off, so an automation can use the grid as an alert. |
+| Showing | sensor | what is on the display now: `alarm`, `timer_done`, `number`, `timer`, `effect`, `clock`, `off`. |
+| Hub status | sensor | what the grid believes the hub is doing: `idle`, `timer running`, `timer paused`, `timer ringing`, `alarm ringing`. |
+
+The clock always shows Pacific time (`timezone` in the config), whatever the Pi's own time zone is,
+and follows daylight saving by itself. It relies on the Pi's clock being right: `timedatectl` should
+say `System clock synchronized: yes`.
+
+The device shows as unavailable when the daemon stops or the Pi loses power (MQTT last will).
+
+To push a number from an automation with its own display time, publish to `ledgrid/show_number`:
+
+    action: mqtt.publish
+    data:
+      topic: ledgrid/show_number
+      payload: '{"value": 72, "seconds": 10}'
+
+A value that does not fit shows a red X instead.
+
+## Following the Smart Home Hub
+
+The grid listens on the same broker for the hub's messages. It never publishes to them.
+
+| Topic | Retained | Payload | What the grid does |
+|---|---|---|---|
+| `hub/alarm/start` | no | `{"alarm_id": "alarm-1795618800", "ts": "2026-11-28T15:00:00Z"}` | shows the alarm display. Ignored if `ts` is over 60 s old. |
+| `hub/alarm/stop` | no | `{"alarm_id": "...", "reason": "caught" \| "user" \| "timeout", "ts": "..."}` | goes back to what was showing. |
+| `hub/alarm/schedule` | yes | `{"alarms": [...], "next_epoch": 1795618800 \| null, ...}` | remembered; not shown yet. |
+| `hub/timer/state` | yes | see below | shows the countdown, or the timer-finished display. |
+
+`hub/timer/state` is the whole picture each time, sent only when something changes:
+
+    {
+      "timers": [
+        {"id": "abc", "name": "pizza", "state": "running", "ends_epoch": 1795618800},
+        {"id": "def", "name": "", "state": "paused", "seconds_left": 240}
+      ],
+      "ringing": false,
+      "ts": "2026-12-12T20:00:00Z"
+    }
+
+- A running timer carries the moment it ends (seconds since 1970, UTC). The grid counts down by its
+  own clock, so both machines need the right time (NTP).
+- `ringing` is true while the hub rings for a finished timer.
+- With several timers the grid shows the running one that ends first; a paused one shows only when
+  none is running.
+- Countdown format: `H:MM` with an hour or more left, `MM:SS` under an hour, big seconds for the last
+  99, flashing for the last 10. A paused timer is dim and pulses slowly.
+- No timers and `"ringing": false` clears the display.
+
+To try the displays without the hub, on the Pi: `ledgrid test-timer 75`, `ledgrid test-ring on` /
+`off`, `ledgrid test-alarm on` / `off`.
+
+## Adding a pattern
+
+Add a function to any file in `ledgrid/patterns/` (or a new file there). That is all: it is picked up
+automatically and appears in Home Assistant's effect list after the daemon restarts.
+
+    from ..layout import COLS, ROWS
+    from . import pattern
+
+    @pattern("stripes", "Diagonal stripes in the chosen colour", uses_color=True)
+    def stripes(ctx):
+        def frame(g, t, dt):
+            for y in range(ROWS):
+                for x in range(COLS):
+                    g.set(x, y, ctx.color if (x + y + int(t * 4)) % 4 < 2 else (0, 0, 0))
+        return frame
+
+- `frame(g, t, dt)`: `t` is seconds since the pattern started, `dt` seconds since the last frame.
+- Draw with `g.set`, `g.add`, `g.fill`, `g.fade`, `g.clear`; `(0, 0)` is the top-left, values 0–255.
+- `ctx.color` is the colour picked in Home Assistant, read live (mark the pattern `uses_color=True`).
+- `ctx.palette(pos)` is a colour from the chosen palette; `pos` wraps around at 1 (mark it
+  `uses_palette=True`).
+- The speed setting is already applied to `t` and `dt`; a pattern does nothing for it.
+- Helpers in `ledgrid/patterns/__init__.py`: `Ticker` runs a simulation at its own rate, `glow` draws
+  a soft dot between pixels. `ledgrid/noise.py` has `noise3` for organic motion.
+- Run `ledgrid bench` to see its frame time.
+- Check it with `ledgrid run --sim --no-mqtt` and `ledgrid effect stripes`.
+
+## Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| `/dev/pio0` missing | Update the Pi (`sudo apt update && sudo apt full-upgrade`, then reboot): the PIO driver needs a recent kernel and firmware. |
+| Permission denied on `/dev/pio0` | Run `deploy/install-service.sh` (it adds the udev rule), check `groups` lists `gpio`, then log out and in. |
+| LEDs dark | Is the light on in Home Assistant? `journalctl -u ledgrid -f` for errors. Check the 5V supply, the shared ground and the data wire on GPIO18. If the log says the limiter is at 0%, `max_amps` is too low. |
+| Wrong colours | The bulbs are RGB order; this is set in `ledgrid/grid.py` (`pixel_order`). |
+| Flicker | Likely the 3.3V data signal or the power wiring, not software. A level shifter on the data wire is the fix. |
+| Dimmer than expected | The current limiter is working: the log shows its percentage once a minute. See Power. |
+| Not in Home Assistant | Check `.env`, the `ledgrid` login in the Mosquitto add-on, and the log for `connected to the MQTT broker`. |
+| `ledgrid effect ...` says no answer | The daemon is not running on this machine, or `control_port` differs. |
