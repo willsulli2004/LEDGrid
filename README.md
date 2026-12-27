@@ -14,7 +14,7 @@ One daemon (`ledgrid run`) owns the LEDs. Nothing else touches the strip.
 
 - A fixed-rate loop (40 frames a second) draws whatever is showing.
 - Priority, highest first: alarm ringing → timer finished → a number shown for a few seconds → a
-  timer counting down → the mode you chose (effect, clock, number). Alarms and a finished timer show
+  timer counting down → your team's game → the mode you chose (effect, clock, number, sports, drawing). Alarms and a finished timer show
   even when the display is switched off; a countdown shows only while it is on. When they end, what
   was showing before comes back.
 - The grid sets no alarms or timers. It shows the Smart Home Hub's.
@@ -34,6 +34,9 @@ One daemon (`ledgrid run`) owns the LEDs. Nothing else touches the strip.
 | `ledgrid/hub.py` | follows the Smart Home Hub's alarm and timer messages |
 | `ledgrid/engine.py` | the display's state, commands, drawing |
 | `ledgrid/mqtt.py` | Home Assistant discovery, state and commands |
+| `ledgrid/api.py` | HTTP API for hand-drawn frames |
+| `ledgrid/drawings.py` | the saved drawings |
+| `ledgrid/sports/` | follows your teams' games and draws the scoreboard |
 | `ledgrid/daemon.py` | the main loop |
 | `ledgrid/__main__.py` | the `ledgrid` command |
 
@@ -125,8 +128,10 @@ limiter is dimming.
 | `clock_layout`, `clock_24h` | `"inline"`, `false` | first-run defaults; afterwards set in Home Assistant |
 | `hub_topic_prefix` | `"hub"` | where the Smart Home Hub publishes (`hub/alarm/...`, `hub/timer/state`) |
 | `alarm_timeout_minutes`, `timer_ring_timeout_minutes` | `35`, `30` | stop showing an alarm or a timer ring if the hub's stop never arrives |
+| `sports_teams` | `["nhl:VGK"]` | teams whose games take over the display. The first is the starting choice for the Team dropdown; any others are always followed; `[]` = none |
 | `state_file` | `"state/state.json"` | where the last state is kept |
 | `control_port` | `8765` | local port for the `ledgrid` commands |
+| `api_port` | `8766` | local port for the frame API; `0` switches it off |
 | `device_id`, `device_name`, `discovery_prefix` | `ledgrid`, `LED Grid`, `homeassistant` | MQTT names |
 
 `.env`: `MQTT_HOST`, `MQTT_PORT`, `MQTT_USERNAME`, `MQTT_PASSWORD`.
@@ -142,8 +147,9 @@ daemon connects. Nothing in Home Assistant's config needs to change.
 | Effect | select | the same effect list as a dropdown on the device page. Picking one switches the display on and to effect mode. |
 | Effect speed | number | 0.2 to 3; 1 is normal. Applies to effects only. |
 | Palette | select | the colours for patterns marked "uses the palette" (17 of them: `ledgrid patterns` lists which). It is greyed out (unavailable) while the current effect has fixed colours; it is also greyed out during `shuffle`, which picks a random palette for each palette pattern and leaves your own choice alone. |
+| Saved drawing | select | the drawings saved with the frame API, newest first. Picking one switches the display on and shows it. It has no value while something else is showing, and is greyed out while nothing is saved. New, renamed and deleted drawings appear by themselves. |
 | Shuffle interval | number | seconds each pattern shows in the `shuffle` effect. Which patterns it skips is `shuffle_exclude` in the config. |
-| Mode | select | `effect`, `clock`, `number`, `off`. `off` is the same as switching the light off; switching it on again returns to the last mode. |
+| Mode | select | `effect`, `clock`, `number`, `sports`, `drawing`, `off`. `sports` is the scoreboard, also between games (then it shows the next one). `drawing` shows the last frame sent to the frame API. `off` is the same as switching the light off; switching it on again returns to the last mode. |
 | Number | number | the number to show, −999 to 9999. Setting it shows it. |
 | Number display time | number | seconds a number stays before the display goes back; `0` = it stays (switches to number mode). |
 
@@ -151,8 +157,13 @@ daemon connects. Nothing in Home Assistant's config needs to change.
 | Clock 24-hour | switch | 24-hour or 12-hour clock. |
 | Clock colour | select | `light colour` (the light's colour, with minutes in the opposite hue) or `rainbow`. Also used by the timer countdown. |
 | Show hub timers / Show hub alarms | switch | whether the grid shows the hub's timers and alarms. Both on by default. |
+| Team | select | the NHL team the grid follows. Switching takes effect at once, also in the middle of a game. Good for trying sports mode on any game that is on. |
+| Auto sports mode | switch | on: the grid switches to the scoreboard when one of your teams plays. On by default. |
+| Final score display time | number | minutes the final score stays up, 0 to 180. 10 by default. |
+| Puck drop after start time | number | minutes from the listed start of a game to the real puck drop, for the first countdown. 8 by default. |
+| Game | sensor | the game in one line, such as `VGK vs SJS 2-1 period 2, VGK power play`. Useful in automations. |
 | Alert | switch | on shows the alarm display until switched off, so an automation can use the grid as an alert. |
-| Showing | sensor | what is on the display now: `alarm`, `timer_done`, `number`, `timer`, `effect`, `clock`, `off`. |
+| Showing | sensor | what is on the display now: `alarm`, `timer_done`, `number`, `timer`, `effect`, `clock`, `sports`, `drawing`, `off`. |
 | Hub status | sensor | what the grid believes the hub is doing: `idle`, `timer running`, `timer paused`, `timer ringing`, `alarm ringing`. |
 
 The clock always shows Pacific time (`timezone` in the config), whatever the Pi's own time zone is,
@@ -203,6 +214,99 @@ The grid listens on the same broker for the hub's messages. It never publishes t
 
 To try the displays without the hub, on the Pi: `ledgrid test-timer 75`, `ledgrid test-ring on` /
 `off`, `ledgrid test-alarm on` / `off`.
+
+## Sports mode
+
+When a team in `sports_teams` starts playing, the grid switches to the scoreboard by itself. It stays
+through the intermissions, keeps the final score up for a while, then goes back to what was showing.
+
+- The grid must be on. A game does not switch it on, and alarms and hub timers still show in front.
+- Picking an effect, the clock or a drawing during a game leaves the game for good. Set Mode to
+  `sports` to go back to it.
+- The home team's score is on the left. Yours is always in your team's colour; the other team has its
+  own (white if it would look like yours). Between them is a dot per period, below them the clock.
+
+| When | Screen |
+|---|---|
+| Normal play | the score and the clock; the clock flashes in the last two minutes of a period |
+| Your team scores | an explosion with GOAL, the scorer's number, then the new score flashing. The number comes a little later if the league has not named the scorer yet |
+| The other team scores | their score flashes |
+| Power play | its time left in your colour, under a draining bar |
+| Penalty kill | its time left in red, over moving red and white stripes |
+| Long stoppage (TV or team timeout, injury, review) | SHOTS, HITS, BLOCKS, FACEOFFS slide by, each followed by both teams' numbers, until play resumes |
+| Intermission | the score and the time left, which freeze over into a sheet of ice within a minute. A Zamboni drives over it twice: the first pass thaws it halfway, the second fully. Then it starts again |
+| Two minutes before each puck drop | a countdown between the team colours; at 0 the puck waits |
+| Win | fireworks, taking turns with the final score |
+| Loss | the final score |
+| Mode `sports` before a game | both colours and the start time, or the date if it is not today |
+
+- The puck drops some minutes after the listed start. **Puck drop after start time** in Home Assistant
+  (8 minutes by default) sets what the first countdown aims for. Later ones use the league's clock.
+- `-- --` as the clock means no news from the league for two minutes.
+
+The data comes from the feed behind nhl.com. It needs no account, and nothing is sent but the request
+for the team. It is not an official, documented service, so it can change without notice. The league
+refreshes it about every ten seconds, so the score is a little behind the arena. It can still be ahead
+of a streamed broadcast.
+
+Try it without a game: `ledgrid test-game live`, also `goal`, `power-play`, `penalty-kill`,
+`stoppage`, `last-minutes`, `break`, `drop`, `overtime`, `away`, `win`, `loss`, `next` and `off`. A pretend game ends by itself after two minutes.
+
+To follow a second team all the time, add it to `sports_teams`, for example `["nhl:VGK", "nhl:UTA"]`. Another sport: a new
+module next to `ledgrid/sports/nhl.py` (see `ledgrid/sports/__init__.py`).
+
+## Frame API (hand-drawn frames)
+
+The daemon serves a small HTTP API, so a phone widget can draw on the grid. It is part of
+`ledgrid.service`: nothing extra to start.
+
+| Request | Reply |
+|---|---|
+| `POST /frame` with `{"pixels": ["#RRGGBB", ...]}` | `{"ok": true}` once the frame is showing; 400 with `{"ok": false, "error": "..."}` if the body is wrong |
+| `GET /frame` | `{"pixels": [...], "mode": "drawing"}`: what is on the grid now, whatever is showing |
+
+- Exactly 150 colours, row by row from the **top-left**: `index = row * 15 + col`. `#000000` is off.
+- A frame switches the display on and to `drawing` mode, and stays until the mode changes. It
+  survives a restart.
+- Brightness, gamma and the current limiter apply as they do to everything else. `GET` returns the
+  colours before those, so it returns what was sent.
+- Alarms, finished timers and countdowns still show in front. The reply then adds
+  `"covered_by": "alarm"` (or `timer`, `timer_done`), and the drawing appears when they end.
+- In `GET`, `mode` is the same as the Showing sensor.
+
+### Saved drawings
+
+| Request | What it does | Reply |
+|---|---|---|
+| `POST /drawings` with `{"pixels": [...], "name": "Heart"}` | saves; does not change the display | `{"ok": true, "drawing": {"id", "name", "saved_at", "pixels"}}` |
+| `GET /drawings` | lists them, newest first | `{"drawings": [{"id", "name", "saved_at", "pixels"}, ...]}` |
+| `POST /drawings/<id>/show` | puts one on the grid | the same as `POST /frame` |
+| `POST /drawings/<id>/delete` | deletes one for good | `{"ok": true}` |
+
+- `name` is optional, up to 40 characters. Without it the drawing is called `Drawing 1`, `Drawing 2`...
+  A name that is taken gets a number: `Heart (2)`. Nothing is ever replaced.
+- Saving the same picture again does not make a copy. With a new name, it renames the saved one.
+- Errors are `{"ok": false, "error": "..."}`: 400 for a bad or empty drawing, 404 for an unknown id,
+  409 when 100 are saved.
+- They are kept on the Pi in `state/drawings.json`. Copy that file somewhere before reflashing the SD
+  card.
+
+The API listens on `127.0.0.1` only and has no login. Tailscale puts HTTPS in front of it and is the
+protection: **any device on your tailnet can draw on the grid and delete saved drawings.** Use `tailscale serve`, never
+`tailscale funnel`, which would put it on the public internet. One-time setup on the Pi:
+
+    curl -fsSL https://tailscale.com/install.sh | sh
+    sudo tailscale up
+    sudo tailscale serve --bg 8766
+    tailscale serve status
+
+`--bg` keeps the setting across restarts. `serve status` prints the address and should say
+`tailnet only`. The first request can be slow while the certificate is made.
+
+Check it from any other tailnet device with Python; it shows three test frames, reads them back, then
+saves a test drawing and deletes it again:
+
+    python tools/check_api.py https://ledboard.<tailnet>.ts.net
 
 ## Adding a pattern
 

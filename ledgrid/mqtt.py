@@ -3,7 +3,7 @@
 Topics (with the default device_id "ledgrid"):
     ledgrid/status                 online / offline (retained, last will)
     ledgrid/light/state  + /set    JSON light: state, brightness, color, effect
-    ledgrid/mode/state   + /set    effect / clock / number / off
+    ledgrid/mode/state   + /set    effect / clock / number / sports / drawing / off
     ledgrid/effect/state + /set    the effect, as a dropdown (same list as the light's)
     ledgrid/number/state + /set    the number to show
     ledgrid/number_seconds/state + /set   how long a number shows (0 = until changed)
@@ -15,6 +15,11 @@ Topics (with the default device_id "ledgrid"):
 
     ledgrid/clock_layout, clock_24h, clock_color, show_timers, show_alarms, alert
                                    (each with /state + /set)
+    ledgrid/saved_drawing/state + /set    the saved drawing on the display, by name
+    ledgrid/saved_drawing/available       online only while there are saved drawings
+    ledgrid/sports_auto, sports_final_minutes, sports_drop_minutes   (each with /state + /set)
+    ledgrid/sports_team/state + /set    the team to follow, by name
+    ledgrid/game/state             the team's game in one line
     ledgrid/showing/state          what is on the display right now
     ledgrid/hub/state              what the grid believes the hub is doing
 
@@ -32,21 +37,28 @@ from typing import Callable
 
 from .config import Config
 from .digits import NUMBER_MAX, NUMBER_MIN
-from .engine import (CLOCK_COLORS, CLOCK_LAYOUTS, MAX_NUMBER_SECONDS, SHUFFLE_MAX, SHUFFLE_MIN,
+from .engine import (CLOCK_COLORS, CLOCK_LAYOUTS, DROP_MINUTES_MAX, FINAL_MINUTES_MAX,
+                     MAX_NUMBER_SECONDS, SHUFFLE_MAX, SHUFFLE_MIN,
                      SPEED_MAX, SPEED_MIN, Engine)
 from .palettes import PALETTES
+from .sports.tracker import TEAMS
 
 log = logging.getLogger(__name__)
 
-MODES = ["effect", "clock", "number", "off"]
+MODES = ["effect", "clock", "number", "sports", "drawing", "off"]
 HA_STATUS_TOPIC = "homeassistant/status"
+NO_DRAWINGS = "No saved drawings"     # the dropdown needs an option even when greyed out
 
 
 def status_topic(cfg: Config) -> str:
     return f"{cfg.device_id}/status"
 
 
-def discovery(cfg: Config, effects: list[str]) -> dict[str, dict]:
+def saved_drawing_topic(cfg: Config) -> str:
+    return f"{cfg.discovery_prefix}/select/{cfg.device_id}/saved_drawing/config"
+
+
+def discovery(cfg: Config, effects: list[str], drawings: list[str] = ()) -> dict[str, dict]:
     """Discovery topic -> config payload, one per entity."""
     base = cfg.device_id
     device = {
@@ -81,6 +93,8 @@ def discovery(cfg: Config, effects: list[str]) -> dict[str, dict]:
         entity("number", "speed", name="Effect speed", min=SPEED_MIN, max=SPEED_MAX, step=0.1,
                mode="slider", icon="mdi:speedometer"),
         entity("select", "palette", name="Palette", options=list(PALETTES), icon="mdi:palette"),
+        entity("select", "saved_drawing", name="Saved drawing",
+               options=list(drawings) or [NO_DRAWINGS], icon="mdi:image-multiple"),
         entity("number", "shuffle_seconds", name="Shuffle interval", min=SHUFFLE_MIN,
                max=SHUFFLE_MAX, step=5, mode="box", unit_of_measurement="s",
                entity_category="config", icon="mdi:shuffle-variant"),
@@ -93,17 +107,29 @@ def discovery(cfg: Config, effects: list[str]) -> dict[str, dict]:
                entity_category="config"),
         entity("switch", "show_alarms", name="Show hub alarms", icon="mdi:alarm",
                entity_category="config"),
+        entity("select", "sports_team", name="Team", options=list(TEAMS),
+               icon="mdi:hockey-sticks"),
+        entity("switch", "sports_auto", name="Auto sports mode", icon="mdi:hockey-puck"),
+        entity("number", "sports_final_minutes", name="Final score display time", min=0,
+               max=FINAL_MINUTES_MAX, step=1, mode="box", unit_of_measurement="min",
+               entity_category="config", icon="mdi:scoreboard-outline"),
+        entity("number", "sports_drop_minutes", name="Puck drop after start time", min=0,
+               max=DROP_MINUTES_MAX, step=1, mode="box", unit_of_measurement="min",
+               entity_category="config", icon="mdi:timer-play-outline"),
+        entity("sensor", "game", name="Game", icon="mdi:scoreboard"),
         entity("switch", "alert", name="Alert", icon="mdi:alarm-light"),
         entity("sensor", "showing", name="Showing", icon="mdi:monitor-eye",
                entity_category="diagnostic"),
         entity("sensor", "hub", name="Hub status", icon="mdi:home-sound-in",
                entity_category="diagnostic"),
     ])
-    # The palette is greyed out unless the current effect uses it.
-    palette = found[f"{cfg.discovery_prefix}/select/{cfg.device_id}/palette/config"]
-    del palette["availability_topic"]
-    palette["availability"] = [{"topic": status_topic(cfg)}, {"topic": f"{base}/palette/available"}]
-    palette["availability_mode"] = "all"
+    # Greyed out: the palette unless the current effect uses it, and the saved
+    # drawings while there are none.
+    for key in ("palette", "saved_drawing"):
+        select = found[f"{cfg.discovery_prefix}/select/{cfg.device_id}/{key}/config"]
+        del select["availability_topic"]
+        select["availability"] = [{"topic": status_topic(cfg)}, {"topic": f"{base}/{key}/available"}]
+        select["availability_mode"] = "all"
     return found
 
 
@@ -125,12 +151,21 @@ def state_messages(cfg: Config, engine: Engine) -> dict[str, str]:
         f"{base}/speed/state": f"{engine.speed:.1f}",
         f"{base}/palette/state": engine.palette,
         f"{base}/palette/available": "online" if engine.palette_in_use else "offline",
+        # "None" is how an MQTT select is told that no option is chosen.
+        f"{base}/saved_drawing/state": engine.saved_name or "None",
+        f"{base}/saved_drawing/available":
+            "online" if engine.saved and engine.saved.all() else "offline",
         f"{base}/shuffle_seconds/state": str(int(engine.shuffle_seconds)),
         f"{base}/clock_layout/state": engine.clock_layout,
         f"{base}/clock_24h/state": "ON" if engine.clock_24h else "OFF",
         f"{base}/clock_color/state": engine.clock_color,
         f"{base}/show_timers/state": "ON" if engine.show_timers else "OFF",
         f"{base}/show_alarms/state": "ON" if engine.show_alarms else "OFF",
+        f"{base}/sports_team/state": engine.sports_team or "None",
+        f"{base}/sports_auto/state": "ON" if engine.sports_auto else "OFF",
+        f"{base}/sports_final_minutes/state": str(int(engine.sports_final_minutes)),
+        f"{base}/sports_drop_minutes/state": str(int(engine.sports_drop_minutes)),
+        f"{base}/game/state": engine.game_summary,
         f"{base}/alert/state": "ON" if engine.alert else "OFF",
         f"{base}/showing/state": engine.showing.value,
         f"{base}/hub/state": engine.hub.summary(),
@@ -140,7 +175,7 @@ def state_messages(cfg: Config, engine: Engine) -> dict[str, str]:
     return messages
 
 
-SWITCHES = ("clock_24h", "show_timers", "show_alarms", "alert")
+SWITCHES = ("clock_24h", "show_timers", "show_alarms", "sports_auto", "alert")
 HUB_TOPICS = {                     # topic under hub_topic_prefix -> command
     "alarm/start": "hub_alarm_start",
     "alarm/stop": "hub_alarm_stop",
@@ -152,7 +187,8 @@ HUB_TOPICS = {                     # topic under hub_topic_prefix -> command
 def command_topics(cfg: Config) -> list[str]:
     base = cfg.device_id
     keys = ("light", "mode", "effect", "number", "number_seconds", "speed", "palette",
-            "shuffle_seconds", "clock_layout", "clock_color") + SWITCHES
+            "saved_drawing", "shuffle_seconds", "clock_layout", "clock_color",
+            "sports_team", "sports_final_minutes", "sports_drop_minutes") + SWITCHES
     return ([f"{base}/{key}/set" for key in keys] + [f"{base}/show_number"]
             + [f"{cfg.hub_topic_prefix}/{name}" for name in HUB_TOPICS])
 
@@ -176,8 +212,16 @@ def parse_command(cfg: Config, topic: str, payload: str) -> dict | None:
             return {"cmd": "speed", "speed": payload}
         if topic == f"{base}/palette/set":
             return {"cmd": "palette", "palette": payload}
+        if topic == f"{base}/saved_drawing/set":
+            return {"cmd": "saved_drawing", "name": payload}
         if topic == f"{base}/shuffle_seconds/set":
             return {"cmd": "shuffle_seconds", "seconds": payload}
+        if topic == f"{base}/sports_final_minutes/set":
+            return {"cmd": "sports_final_minutes", "minutes": payload}
+        if topic == f"{base}/sports_drop_minutes/set":
+            return {"cmd": "sports_drop_minutes", "minutes": payload}
+        if topic == f"{base}/sports_team/set":
+            return {"cmd": "sports_team", "team": payload}
         if topic == f"{base}/clock_layout/set":
             return {"cmd": "clock_layout", "layout": payload}
         if topic == f"{base}/clock_color/set":
@@ -202,11 +246,13 @@ def parse_command(cfg: Config, topic: str, payload: str) -> dict | None:
 class Bridge:
     """The connection to the broker. Commands go to `on_command` from paho's thread."""
 
-    def __init__(self, cfg: Config, effects: list[str], on_command: Callable[[dict], None]) -> None:
+    def __init__(self, cfg: Config, effects: list[str], on_command: Callable[[dict], None],
+                 drawings: Callable[[], list[str]] = list) -> None:
         import paho.mqtt.client as mqtt
 
         self.cfg = cfg
         self.effects = effects
+        self.drawings = drawings             # gives the names for the dropdown
         self.on_command = on_command
         self._needs_state = threading.Event()
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=cfg.device_id)
@@ -243,8 +289,15 @@ class Bridge:
         for topic, payload in state_messages(self.cfg, engine).items():
             self.client.publish(topic, payload, qos=1, retain=True)
 
+    def announce_drawings(self) -> None:
+        """Send the dropdown again with the current names."""
+        if self.client.is_connected():
+            topic = saved_drawing_topic(self.cfg)
+            payload = discovery(self.cfg, self.effects, self.drawings())[topic]
+            self.client.publish(topic, json.dumps(payload), qos=1, retain=True)
+
     def _announce(self) -> None:
-        for topic, payload in discovery(self.cfg, self.effects).items():
+        for topic, payload in discovery(self.cfg, self.effects, self.drawings()).items():
             self.client.publish(topic, json.dumps(payload), qos=1, retain=True)
         self.client.publish(status_topic(self.cfg), "online", qos=1, retain=True)
         self._needs_state.set()

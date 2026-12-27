@@ -25,8 +25,14 @@ hub_topic_prefix = "hub"
 alarm_timeout_minutes = 35         # stop showing an alarm if the hub's stop never arrives
 timer_ring_timeout_minutes = 30    # the same for a finished timer
 
+# Teams whose games take over the display. The first is only the starting choice:
+# afterwards pick it in Home Assistant. Any others are always followed. [] = none, and
+# then the grid never contacts the league's site.
+sports_teams = ["nhl:VGK"]
+
 state_file = "state/state.json"   # what was showing, kept across restarts
 control_port = 8765               # the `ledgrid` commands reach the daemon here (this machine only)
+api_port = 8766                   # HTTP API for drawn frames (this machine only); 0 = off
 
 device_id = "ledgrid"
 device_name = "LED Grid"

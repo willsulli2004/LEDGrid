@@ -15,15 +15,25 @@ from zoneinfo import ZoneInfo
 from . import digits
 from .color import parse_rgb
 from .config import Config
+from .drawings import Drawings
 from .grid import Grid
 from .hub import HubState
+from .layout import COLS, NUM_PIXELS
 from .modes import Mode, ModeManager, Showing
 from .palettes import PALETTES, sampler
 from .patterns import REGISTRY, Context, create, names
+from .sports import Game, State
+from .sports.samples import sample
+from .sports.scoreboard import DROP_COUNTDOWN, Scoreboard
+from .sports.tracker import TEAMS, Tracker
 
 log = logging.getLogger(__name__)
 
 MAX_NUMBER_SECONDS = 3600
+FINAL_MINUTES_MAX = 180
+DROP_MINUTES_MAX = 30
+DROP_LATE = 20 * 60                   # wait this long for a game that does not start
+TEST_GAME_SECONDS = 120               # a pretend game ends by itself, so it cannot hide a real one
 SHUFFLE = "shuffle"                  # the effect that cycles through the others
 SPEED_MIN, SPEED_MAX = 0.2, 3.0
 SHUFFLE_MIN, SHUFFLE_MAX = 5, 3600   # seconds per pattern
@@ -52,11 +62,15 @@ class Engine:
     def __init__(self, cfg: Config, grid: Grid,
                  now_fn: Callable[[], datetime] | None = None,
                  mono: Callable[[], float] = time.monotonic,
-                 wall: Callable[[], float] = time.time) -> None:
+                 wall: Callable[[], float] = time.time,
+                 saved: Drawings | None = None, sports: Tracker | None = None) -> None:
         self.cfg = cfg
         self.grid = grid
-        tz = ZoneInfo(cfg.timezone)
-        self.now_fn = now_fn or (lambda: datetime.fromtimestamp(wall(), tz))
+        self.saved = saved                         # the saved drawings
+        self.sports = sports                       # follows the teams' games
+        self.wall = wall
+        self.tz = ZoneInfo(cfg.timezone)
+        self.now_fn = now_fn or (lambda: datetime.fromtimestamp(wall(), self.tz))
         self.modes = ModeManager(mono)
         self.hub = HubState(wall, cfg.alarm_timeout_minutes * 60,
                             cfg.timer_ring_timeout_minutes * 60)
@@ -65,12 +79,20 @@ class Engine:
         self.clock_color = CLOCK_COLORS[0]         # also used by the timer countdown
         self.show_timers = True                    # follow the hub's timers
         self.show_alarms = True                    # follow the hub's alarms
+        self.sports_auto = True                    # switch to the game when a team plays
+        self.sports_final_minutes = 10.0           # keep the final score up this long
+        self._dismissed: str | None = None         # a game the user switched away from
+        self.sports_drop_minutes = 8.0             # the puck drops this long after the listed start
+        self._test_game: Callable[[float], Game] | None = None
+        self._test_until = 0.0
         self.alert = False                         # Home Assistant asked for the alarm animation
         self._showing = Showing.OFF
+        self.game_summary = "no game"
         self.brightness = 128                      # 1..255, as Home Assistant sends it
         self.color = tuple(cfg.primary_color)
         self.effect = cfg.default_effect if cfg.default_effect in REGISTRY else next(iter(REGISTRY))
         self.number: int | None = 0                # None = a value that could not be read
+        self.drawing = [(0, 0, 0)] * NUM_PIXELS    # row by row from the top-left
         self.number_seconds = 0.0                  # 0 = a number stays until the mode changes
         self.speed = 1.0                           # effects only
         self.palette = "rainbow"
@@ -96,6 +118,8 @@ class Engine:
                 "light": self._cmd_light,
                 "mode": self._cmd_mode,
                 "number": self._cmd_number,
+                "drawing": self._cmd_drawing,
+                "saved_drawing": self._cmd_saved_drawing,
                 "number_seconds": self._cmd_number_seconds,
                 "speed": self._cmd_speed,
                 "palette": self._cmd_palette,
@@ -105,6 +129,11 @@ class Engine:
                 "clock_color": self._cmd_clock_color,
                 "show_timers": lambda c: setattr(self, "show_timers", _on_off(c["state"])),
                 "show_alarms": lambda c: setattr(self, "show_alarms", _on_off(c["state"])),
+                "sports_auto": lambda c: setattr(self, "sports_auto", _on_off(c["state"])),
+                "sports_final_minutes": self._cmd_sports_final_minutes,
+                "sports_team": self._cmd_sports_team,
+                "sports_drop_minutes": self._cmd_sports_drop_minutes,
+                "test_game": self._cmd_test_game,
                 "alert": lambda c: setattr(self, "alert", _on_off(c["state"])),
                 "hub_alarm_start": lambda c: self.hub.alarm_start(c["data"]),
                 "hub_alarm_stop": lambda c: self.hub.alarm_stop(c["data"]),
@@ -119,6 +148,12 @@ class Engine:
             return str(err)
         self.changed = True
         return None
+
+    def _choose(self, mode: Mode) -> None:
+        """The user picked something to show: a game that is on makes way for it."""
+        if self.modes.power and self._game_on():
+            self._dismissed = self.game.id
+        self.modes.set_mode(mode)
 
     def _cmd_light(self, cmd: dict) -> None:
         state = cmd.get("state")
@@ -138,14 +173,19 @@ class Engine:
             self.color = color
         if effect is not None:
             self.effect = effect
-            self.modes.set_mode(Mode.EFFECT)
+            self._choose(Mode.EFFECT)
 
     def _cmd_mode(self, cmd: dict) -> None:
         mode = str(cmd["mode"]).lower()
         if mode == "off":
             self.modes.power = False
             return
-        self.modes.set_mode(Mode(mode))
+        if mode == "sports":
+            self._dismissed = None                 # back to a game that was switched away from
+            if not self._game_on():
+                self.modes.set_mode(Mode.SPORTS)
+        else:
+            self._choose(Mode(mode))
         self.modes.power = True
 
     def _cmd_number(self, cmd: dict) -> None:
@@ -157,8 +197,57 @@ class Engine:
         if seconds > 0:
             self.modes.show_number_for(min(seconds, MAX_NUMBER_SECONDS))
         else:
-            self.modes.set_mode(Mode.NUMBER)
+            self._choose(Mode.NUMBER)
             self.modes.power = True
+
+    def _cmd_drawing(self, cmd: dict) -> None:
+        self.drawing = self._parse_drawing(cmd["pixels"])
+        self._choose(Mode.DRAWING)
+        self.modes.power = True
+
+    def _cmd_sports_team(self, cmd: dict) -> None:
+        if cmd["team"] not in TEAMS:
+            raise ValueError(f"unknown team {cmd['team']!r}")
+        if self.sports is None:
+            raise ValueError("sports_teams is empty in the config")
+        self.sports.choose(TEAMS[cmd["team"]])
+        self._dismissed = self._test_game = None       # picking a team means: show it
+
+    def _cmd_sports_final_minutes(self, cmd: dict) -> None:
+        minutes = float(cmd["minutes"])
+        if minutes != minutes:
+            raise ValueError("minutes is not a number")
+        self.sports_final_minutes = max(0.0, min(minutes, FINAL_MINUTES_MAX))
+
+    def _cmd_test_game(self, cmd: dict) -> None:
+        kind, now = cmd["kind"], self.wall()
+        self._test_game = None if kind == "off" else sample(kind, now)
+        self._test_until = now + TEST_GAME_SECONDS
+
+    def _cmd_sports_drop_minutes(self, cmd: dict) -> None:
+        minutes = float(cmd["minutes"])
+        if minutes != minutes:
+            raise ValueError("minutes is not a number")
+        self.sports_drop_minutes = max(0.0, min(minutes, DROP_MINUTES_MAX))
+
+    def _drop_delay(self) -> float:
+        return self.sports_drop_minutes * 60
+
+    def _cmd_saved_drawing(self, cmd: dict) -> None:
+        found = self.saved.named(cmd["name"]) if self.saved else None
+        if found is None:
+            raise ValueError(f"no saved drawing is called {cmd['name']!r}")
+        self._cmd_drawing(found)
+
+    @staticmethod
+    def _parse_drawing(pixels) -> list[tuple[int, int, int]]:
+        if len(pixels) != NUM_PIXELS:
+            raise ValueError(f"a drawing has {NUM_PIXELS} pixels, not {len(pixels)}")
+        return [parse_rgb(p) for p in pixels]
+
+    def _draw_drawing(self, g: Grid, t: float, dt: float) -> None:
+        for i, c in enumerate(self.drawing):
+            g.set(i % COLS, i // COLS, c)
 
     def _cmd_number_seconds(self, cmd: dict) -> None:
         self.number_seconds = max(0.0, min(float(cmd["seconds"]), MAX_NUMBER_SECONDS))
@@ -199,7 +288,42 @@ class Engine:
 
     @property
     def mode_name(self) -> str:
-        return self.modes.mode.value if self.modes.power else "off"
+        if not self.modes.power:
+            return "off"
+        return "sports" if self.modes.game_on else self.modes.mode.value
+
+    @property
+    def game(self) -> Game | None:
+        """The game the scoreboard is about: live, just finished or next."""
+        if self._testing():
+            return self._test_game(self.wall())
+        return self.sports.current() if self.sports else None
+
+    @property
+    def sports_team(self) -> str | None:
+        """The main team's name, as in the dropdown."""
+        key = self.sports.main if self.sports else None
+        return next((name for name, team in TEAMS.items() if team == key), None)
+
+    def _testing(self) -> bool:
+        return self._test_game is not None and self.wall() < self._test_until
+
+    def _game_on(self) -> bool:
+        """Whether a game takes over the display by itself."""
+        game = self.game
+        if game is None or game.id == self._dismissed:
+            return False
+        if self._testing():
+            return True
+        if not self.sports_auto:
+            return False
+        if game.state is State.FINAL:
+            return (game.ended_at is not None
+                    and self.wall() - game.ended_at < self.sports_final_minutes * 60)
+        if game.state is State.NEXT:               # the countdown to the first puck drop
+            past_drop = self.wall() - game.start - self._drop_delay()
+            return -DROP_COUNTDOWN <= past_drop < DROP_LATE
+        return True
 
     @property
     def palette_in_use(self) -> bool:
@@ -209,17 +333,33 @@ class Engine:
         # Shuffle picks a palette itself, so the setting does nothing while it runs.
         return self.effect != SHUFFLE and REGISTRY[self.effect].uses_palette
 
+    def _drawing_hex(self) -> list[str]:
+        return ["#%02X%02X%02X" % c for c in self.drawing]
+
+    @property
+    def saved_name(self) -> str | None:
+        """The saved drawing the display is set to, if it is one."""
+        if self.mode_name != "drawing" or self.saved is None:
+            return None
+        return self.saved.name_of(self._drawing_hex())
+
     def snapshot(self) -> dict:
         return {
             "power": self.modes.power, "mode": self.modes.mode.value,
             "brightness": self.brightness, "color": list(self.color),
             "effect": self.effect, "number": self.number,
             "number_seconds": self.number_seconds,
+            "drawing": self._drawing_hex(),
             "speed": self.speed, "palette": self.palette,
             "shuffle_seconds": self.shuffle_seconds,
             "clock_layout": self.clock_layout, "clock_24h": self.clock_24h,
             "clock_color": self.clock_color,
             "show_timers": self.show_timers, "show_alarms": self.show_alarms,
+            "sports_auto": self.sports_auto,
+            "sports_final_minutes": self.sports_final_minutes,
+            "sports_drop_minutes": self.sports_drop_minutes,
+            "sports_dismissed": self._dismissed,
+            "sports_team": self.sports_team,
         }
 
     def restore(self, data: dict) -> None:
@@ -244,9 +384,21 @@ class Engine:
                 self.clock_layout = data["clock_layout"]
             if data.get("clock_color") in CLOCK_COLORS:
                 self.clock_color = data["clock_color"]
+            if "drawing" in data:
+                self.drawing = self._parse_drawing(data["drawing"])
             self.clock_24h = bool(data.get("clock_24h", self.clock_24h))
             self.show_timers = bool(data.get("show_timers", True))
             self.show_alarms = bool(data.get("show_alarms", True))
+            self.sports_auto = bool(data.get("sports_auto", True))
+            self.sports_final_minutes = max(0.0, min(
+                float(data.get("sports_final_minutes", self.sports_final_minutes)),
+                FINAL_MINUTES_MAX))
+            self.sports_drop_minutes = max(0.0, min(
+                float(data.get("sports_drop_minutes", self.sports_drop_minutes)),
+                DROP_MINUTES_MAX))
+            self._dismissed = data.get("sports_dismissed")
+            if self.sports and data.get("sports_team") in TEAMS:
+                self.sports.choose(TEAMS[data["sports_team"]])
         except (ValueError, TypeError, KeyError) as err:
             log.warning("saved state was not fully readable: %s", err)
         self.changed = True
@@ -268,6 +420,11 @@ class Engine:
             return digits.timer(*self._digit_colors(), self.hub.countdown)
         if showing is Showing.NUMBER:
             return digits.number(digits.make_color(self.color), self.number)
+        if showing is Showing.SPORTS:
+            return Scoreboard(lambda: self.game, self.wall, self.tz, lambda: self.clock_24h,
+                              self._drop_delay)
+        if showing is Showing.DRAWING:
+            return self._draw_drawing
         if showing is Showing.ALARM:
             return _alarm_frame
         if showing is Showing.TIMER_DONE:
@@ -289,6 +446,12 @@ class Engine:
         self.modes.alarm_ringing = self.alert or (self.show_alarms and self.hub.alarm_ringing())
         self.modes.timer_done = self.show_timers and self.hub.timer_ringing()
         self.modes.timer_active = self.show_timers and self.hub.countdown() is not None
+        game = self.game
+        game_on = self._game_on()
+        summary = game.summary() if game else "no game"
+        if game_on != self.modes.game_on or summary != self.game_summary:
+            self.modes.game_on, self.game_summary = game_on, summary
+            self.changed = True
         showing = self.modes.showing()
         if showing is not self._showing:
             self._showing = showing
@@ -298,6 +461,8 @@ class Engine:
                 self._shuffle_step(dt)
             # a colour or palette change does not restart an effect
             key = (showing, self.effect, self._shuffle_current if self.effect == SHUFFLE else None)
+        elif showing is Showing.SPORTS:
+            key = (showing,)                       # it follows the game by itself
         else:
             key = (showing, self.color, self.number, self.clock_layout, self.clock_24h,
                    self.clock_color)

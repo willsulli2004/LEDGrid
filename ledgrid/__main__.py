@@ -12,6 +12,7 @@ These talk to the running daemon on this machine:
     ledgrid speed 1.5            0.2-3
     ledgrid palette ocean
     ledgrid clock
+    ledgrid team PHI             the NHL team to follow
     ledgrid number 42 [--seconds 10]
     ledgrid on | off
     ledgrid brightness 128       1-255
@@ -22,6 +23,12 @@ These pretend to be the Smart Home Hub, to try the displays without it:
     ledgrid test-timer 75        a countdown of 75 seconds (0 clears it)
     ledgrid test-ring on|off     the "timer finished" display
     ledgrid test-alarm on|off    the alarm display
+
+And these pretend that a team is playing, for two minutes at most:
+
+    ledgrid test-game live       also: goal, power-play, penalty-kill, stoppage,
+                                 last-minutes, break, drop, overtime, away, win,
+                                 loss, next, off
 """
 
 import argparse
@@ -35,6 +42,8 @@ from pathlib import Path
 from .config import load_config
 from .palettes import PALETTES
 from .patterns import REGISTRY
+from .sports.nhl import NAMES
+from .sports.samples import SAMPLES
 
 
 def send(port: int, cmd: dict) -> int:
@@ -106,6 +115,8 @@ def main(argv: list[str] | None = None) -> int:
         "name", choices=list(PALETTES))
     sub.add_parser("effect", help="show a pattern").add_argument("name")
     sub.add_parser("clock", help="show the clock")
+    sub.add_parser("team", help="the NHL team to follow").add_argument(
+        "name", type=str.upper, choices=list(NAMES))
     num_p = sub.add_parser("number", help="show a number")
     num_p.add_argument("value")
     num_p.add_argument("--seconds", type=float, help="then go back to what was showing")
@@ -119,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
         "state", choices=["on", "off"])
     sub.add_parser("test-alarm", help="show the alarm display").add_argument(
         "state", choices=["on", "off"])
+    sub.add_parser("test-game", help="show a pretend game").add_argument(
+        "kind", choices=[*SAMPLES, "off"])
     args = ap.parse_args(argv)
 
     if args.command == "patterns":
@@ -148,6 +161,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cmd = {
         "effect": lambda: {"cmd": "light", "state": "ON", "effect": args.name},
+        "team": lambda: {"cmd": "sports_team", "team": NAMES[args.name]},
         "clock": lambda: {"cmd": "mode", "mode": "clock"},
         "number": lambda: {"cmd": "number", "value": args.value, "seconds": args.seconds},
         "on": lambda: {"cmd": "light", "state": "ON"},
@@ -162,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
         "test-ring": lambda: {"cmd": "hub_timer", "data": {"timers": [],
                                                            "ringing": args.state == "on"}},
         "test-alarm": lambda: {"cmd": "alert", "state": args.state},
+        "test-game": lambda: {"cmd": "test_game", "kind": args.kind},
     }[args.command]()
     return send(cfg.control_port, cmd)
 

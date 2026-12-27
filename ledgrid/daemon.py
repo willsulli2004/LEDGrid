@@ -1,7 +1,7 @@
 """The long-running process that owns the LEDs.
 
-One fixed-rate loop: take commands (from MQTT and from the local `ledgrid`
-commands), publish and save state when it changed, draw a frame, sleep.
+One fixed-rate loop: take commands (from MQTT, the local `ledgrid`
+commands and the frame API), publish and save state when it changed, draw a frame, sleep.
 """
 
 import json
@@ -10,15 +10,20 @@ import queue
 import signal
 import socket
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from .api import open_api
 from .config import Config
+from .drawings import Drawings
 from .engine import Engine, effect_names
 from .grid import Grid, NeoPixelOutput, NullOutput, SimOutput
+from .sports.tracker import Tracker
 
 log = logging.getLogger(__name__)
 
 SAVE_INTERVAL = 2.0      # seconds between writes of the state file, at most
+SETTLE_SECONDS = 1.0     # for Home Assistant to take in a changed dropdown list
 STATS_INTERVAL = 60.0    # seconds between frame-time log lines
 
 
@@ -76,19 +81,25 @@ def run(cfg: Config, sim: bool = False, use_mqtt: bool = True, headless: bool = 
         seconds: float | None = None) -> None:
     output = NullOutput() if headless else SimOutput() if sim else NeoPixelOutput(cfg.pin)
     grid = Grid(output, cfg.max_brightness, cfg.max_amps, cfg.ma_per_bulb, cfg.idle_ma_per_bulb)
-    engine = Engine(cfg, grid)
     state_path = Path(cfg.state_file)
+    drawings = Drawings(state_path.with_name("drawings.json"))
+    sports = Tracker(cfg.sports_teams) if cfg.sports_teams else None
+    engine = Engine(cfg, grid, saved=drawings, sports=sports)
     engine.restore(load_state(state_path))
 
     commands: queue.Queue[dict] = queue.Queue()
     bridge = None
     if use_mqtt and cfg.mqtt_host:
         from .mqtt import Bridge
-        bridge = Bridge(cfg, effect_names(), commands.put)
+        bridge = Bridge(cfg, effect_names(), commands.put, drawings.names)
         bridge.start()
     elif use_mqtt:
         log.warning("MQTT_HOST is not set: running without Home Assistant")
     control = open_control_socket(cfg.control_port)
+    api = open_api(cfg.api_port, drawings)
+
+    if sports:
+        sports.start()
 
     stopping = False
 
@@ -102,6 +113,10 @@ def run(cfg: Config, sim: bool = False, use_mqtt: bool = True, headless: bool = 
     period = 1.0 / cfg.fps
     start = last = time.monotonic()
     last_save = 0.0
+    drawings_seen = drawings.version
+    republish_at: float | None = None
+    saver = ThreadPoolExecutor(1, "save")    # a slow SD card must not freeze the display
+    saving: Future | None = None
     unsaved = False
     stats_at = start + STATS_INTERVAL
     frames, busy_total, busy_max, limiter_min = 0, 0.0, 0.0, 1.0
@@ -119,17 +134,33 @@ def run(cfg: Config, sim: bool = False, use_mqtt: bool = True, headless: bool = 
                     break
             if control:
                 drain_control_socket(control, engine)
+            if api:
+                api.apply(engine)
+
+            if drawings.version != drawings_seen:
+                # The new list first. Home Assistant refuses a state that is not in the
+                # list it has, so the state goes out again once it has the new one.
+                drawings_seen = drawings.version
+                if bridge:
+                    bridge.announce_drawings()
+                republish_at = now + SETTLE_SECONDS
+            if republish_at is not None and now >= republish_at:
+                republish_at = None
+                engine.changed = True
 
             if bridge and (bridge.take_needs_state() or engine.changed):
                 bridge.publish_state(engine)
             if engine.changed:
                 engine.changed = False
                 unsaved = True
-            if unsaved and now - last_save >= SAVE_INTERVAL:
-                save_state(state_path, engine.snapshot())
+            if (unsaved and now - last_save >= SAVE_INTERVAL
+                    and (saving is None or saving.done())):
+                saving = saver.submit(save_state, state_path, engine.snapshot())
                 last_save, unsaved = now, False
 
             engine.render(dt)
+            if api:
+                api.answer(engine)           # after the frame went out
 
             busy = time.monotonic() - now
             frames += 1
@@ -146,8 +177,13 @@ def run(cfg: Config, sim: bool = False, use_mqtt: bool = True, headless: bool = 
                 time.sleep(period - busy)
     finally:
         grid.off()                       # blank the bulbs on the way out
+        saver.shutdown()                 # let a running save finish first
         save_state(state_path, engine.snapshot())
         if bridge:
             bridge.stop()
+        if api:
+            api.stop()
+        if sports:
+            sports.stop()
         if control:
             control.close()

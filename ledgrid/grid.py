@@ -102,6 +102,11 @@ class Grid:
         for y in range(ROWS):
             self.buf[y] = [scale(c, k) for c in self.buf[y]]
 
+    def hex_pixels(self) -> list[str]:
+        """The buffer as #RRGGBB, row by row from the top-left, before gamma and brightness."""
+        return ["#%02X%02X%02X" % (clamp(r), clamp(g), clamp(b))
+                for row in self.buf for r, g, b in row]
+
     def strand_frame(self) -> list[tuple[int, int, int]]:
         """The buffer as the bulbs get it, in strand order."""
         k = min(1.0, max(0.0, self.brightness)) * self.max_brightness

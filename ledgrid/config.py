@@ -32,9 +32,12 @@ class Config:
     hub_topic_prefix: str = "hub"    # hub/alarm/start, hub/alarm/stop, hub/timer/state ...
     alarm_timeout_minutes: float = 35        # stop showing an alarm if no stop ever arrives
     timer_ring_timeout_minutes: float = 30   # the same for a finished timer
+    # Teams whose games take over the display, most important first
+    sports_teams: list[str] = field(default_factory=lambda: ["nhl:VGK"])
     # Daemon
     state_file: str = "state/state.json"   # relative to the folder the daemon runs in
     control_port: int = 8765         # the `ledgrid` commands reach the daemon here (this machine only)
+    api_port: int = 8766             # HTTP API for drawn frames, this machine only; 0 = off
     # MQTT (topics only; the login comes from .env)
     device_id: str = "ledgrid"
     device_name: str = "LED Grid"
@@ -54,6 +57,9 @@ class Config:
             raise ValueError("fps must be between 1 and 120")
         if self.clock_layout not in ("inline", "stacked"):
             raise ValueError('clock_layout must be "inline" or "stacked"')
+        from .sports.tracker import parse_team
+        for team in self.sports_teams:
+            parse_team(team)
 
 
 def read_env_file(path: Path) -> dict[str, str]:

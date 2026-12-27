@@ -249,12 +249,13 @@ def test_discovery_lists_every_pattern_and_shares_one_device(cfg):
     assert light["effect_list"] == ["shuffle"] + names() and light["schema"] == "json"
     assert light["supported_color_modes"] == ["rgb"]
     assert found["homeassistant/select/ledgrid/mode/config"]["options"] == [
-        "effect", "clock", "number", "off"]
-    assert len({p["unique_id"] for p in found.values()}) == len(found) == 16
+        "effect", "clock", "number", "sports", "drawing", "off"]
+    assert len({p["unique_id"] for p in found.values()}) == len(found) == 22
     for topic, payload in found.items():
-        if "/palette/" in topic:
+        if "/palette/" in topic or "/saved_drawing/" in topic:
+            key = topic.split("/")[-2]
             assert payload["availability_mode"] == "all" and payload["availability"] == [
-                {"topic": "ledgrid/status"}, {"topic": "ledgrid/palette/available"}]
+                {"topic": "ledgrid/status"}, {"topic": f"ledgrid/{key}/available"}]
             continue
         assert payload["availability_topic"] == "ledgrid/status"
         assert payload["device"]["identifiers"] == ["ledgrid"]

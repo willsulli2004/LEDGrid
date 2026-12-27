@@ -18,6 +18,8 @@ pi = [
     "adafruit-blinka",
     "adafruit-circuitpython-neopixel",
     "Adafruit-Blinka-Raspberry-Pi5-Neopixel",
+    # Blinka needs this on a Pi 5 but does not install it itself.
+    "gpiod>=2.2.2,<3",
 ]
 dev = ["pytest"]
 

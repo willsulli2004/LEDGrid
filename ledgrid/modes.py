@@ -2,10 +2,10 @@
 
 Priority, highest first:
     alarm ringing -> timer finished -> temporary number -> timer countdown
-    -> user mode.
+    -> a team's game -> user mode.
 
 Alarms and a finished timer show even when the display is switched off, since
-they are alerts. A countdown shows only while the display is on. When any of
+they are alerts. A countdown or a game shows only while the display is on. When any of
 them ends, whatever was showing before comes back: the user's mode and power
 state are never changed by them.
 """
@@ -19,6 +19,8 @@ class Mode(str, Enum):
     EFFECT = "effect"
     CLOCK = "clock"
     NUMBER = "number"
+    SPORTS = "sports"              # the scoreboard, also between games
+    DRAWING = "drawing"            # a frame sent to the API, held until the mode changes
 
 
 class Showing(str, Enum):
@@ -28,6 +30,8 @@ class Showing(str, Enum):
     TIMER = "timer"
     EFFECT = "effect"
     CLOCK = "clock"
+    SPORTS = "sports"
+    DRAWING = "drawing"
     OFF = "off"
 
 
@@ -39,6 +43,7 @@ class ModeManager:
         self.alarm_ringing = False
         self.timer_done = False
         self.timer_active = False      # a countdown is running or paused
+        self.game_on = False           # one of the teams is playing, or just finished
         self._temp_number_until: float | None = None
 
     def set_mode(self, mode: Mode) -> None:
@@ -68,4 +73,6 @@ class ModeManager:
             return Showing.NUMBER
         if self.timer_active:
             return Showing.TIMER
+        if self.game_on:
+            return Showing.SPORTS
         return Showing(self.mode.value)
