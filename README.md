@@ -145,11 +145,12 @@ Must print a path that ends in `/ledgrid/ledgrid/__init__.py`, without `site-pac
     sudo systemctl stop ledgrid
     git -C ~/ledgrid-new archive HEAD | tar -x -C ~/ledgrid
     diff -rq ~/ledgrid ~/ledgrid-new -x .git -x .env -x config.toml -x state -x .venv -x __pycache__ -x '*.egg-info'
+    since=@$(date +%s.%6N)
     sudo systemctl start ledgrid
-    journalctl -u ledgrid -n 20 --no-pager
+    timeout 30 journalctl -u ledgrid -f --no-tail --since "$since"
 
-The `diff` must print nothing. The log must show `ledgrid 0.2.0` and `connected to the MQTT broker`, and
-the grid must show what it showed before.
+The `diff` must print nothing. The last command shows the log from this start on, for 30 seconds. It must
+show `ledgrid 0.2.0` and `connected to the MQTT broker`, and the grid must show what it showed before.
 
 **6. Try a screen.**
 
@@ -161,11 +162,23 @@ the grid must show what it showed before.
 
     sudo systemctl stop ledgrid
     cd ~ && mv ~/ledgrid ~/ledgrid-0.2.0 && cp -a ~/ledgrid-before-session ~/ledgrid && rm -rf ~/ledgrid/state && cp -a ~/ledgrid-0.2.0/state ~/ledgrid-0.2.0/config.toml ~/ledgrid/ && echo "back in place"
+    since=@$(date +%s.%6N)
     sudo systemctl start ledgrid
-    journalctl -u ledgrid -n 20 --no-pager
+    timeout 30 journalctl -u ledgrid -f --no-tail --since "$since"
 
 Must print `back in place`, and the log must show `connected to the MQTT broker` without a version line
 (the old version prints none).
+
+**If `back in place` does not appear:** an error that starts with `mv:` means that nothing was changed. After
+any other error, put 0.2.0 back. Your files are safe in `~/ledgrid-0.2.0`.
+
+    sudo systemctl stop ledgrid
+    test -d ~/ledgrid-0.2.0 && rm -rf ~/ledgrid && mv ~/ledgrid-0.2.0 ~/ledgrid && echo "0.2.0 is back"
+    sudo systemctl start ledgrid
+
+**Before updating again:** go back first, check that the old version works, then remove the folders from last time:
+
+    rm -rf ~/ledgrid-check ~/ledgrid-new ~/ledgrid-before-session ~/ledgrid-0.2.0
 
 ## Config file
 
