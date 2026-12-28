@@ -63,7 +63,6 @@ FONT = {
 NUMBER_MIN, NUMBER_MAX = -999, 9999  # what fits: at most 4 characters
 
 SCROLL_SPEED = 8.0                   # columns a second
-SCROLL_WAIT = 1.0                    # seconds at the start of each round
 SCROLL_GAP = 9                       # dark columns between two rounds
 
 
@@ -111,16 +110,13 @@ def draw_text(g, text: str, x: int, y: int, color) -> None:
 
 
 def scroll_text(g, text: str, y: int, color, t: float) -> None:
-    """One line of text: centred if it fits, or sliding by, over and over."""
-    width = text_width(text)
-    if width <= COLS:
-        draw_text(g, text, (COLS - width) // 2, y, color)
-        return
-    # It waits a moment with its start in view, then the next round follows behind it.
-    travel = width + SCROLL_GAP
-    offset = int(max(0.0, t % (SCROLL_WAIT + travel / SCROLL_SPEED) - SCROLL_WAIT) * SCROLL_SPEED)
-    draw_text(g, text, -offset, y, color)
-    draw_text(g, text, travel - offset, y, color)
+    """One line of text at one steady speed: in from the right, out on the left, over and over."""
+    travel = text_width(text) + SCROLL_GAP
+    x = COLS - int(t * SCROLL_SPEED)
+    x += max(0, -x // travel) * travel   # skip the rounds that have gone by
+    while x < COLS:                      # the next round follows behind it
+        draw_text(g, text, x, y, color)
+        x += travel
 
 
 def fits(n) -> bool:

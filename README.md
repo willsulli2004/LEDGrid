@@ -111,7 +111,9 @@ Useful commands: `journalctl -u ledgrid -f` (log), `sudo systemctl restart ledgr
 `sudo systemctl stop ledgrid`. Once a minute the log reports the frame time and whether the current
 limiter is dimming.
 
-## Update to the session version (0.2.0), and back
+## Update to the session version, and back
+
+For a Pi that runs 0.2.0 already, use "Update from 0.2.0 to 0.2.1" below.
 
 Run these on the Pi, one step at a time, with no alarm or timer running. Each step says what must appear.
 If something else appears, stop there. Nothing is changed before step 5.
@@ -150,7 +152,7 @@ Must print a path that ends in `/ledgrid/ledgrid/__init__.py`, without `site-pac
     timeout 30 journalctl -u ledgrid -f --no-tail --since "$since"
 
 The `diff` must print nothing. The last command shows the log from this start on, for 30 seconds. It must
-show `ledgrid 0.2.0` and `connected to the MQTT broker`, and the grid must show what it showed before.
+show `ledgrid 0.2.1` and `connected to the MQTT broker`, and the grid must show what it showed before.
 
 **6. Try a screen.**
 
@@ -161,7 +163,7 @@ show `ledgrid 0.2.0` and `connected to the MQTT broker`, and the grid must show 
 **Going back** to the version from before, with today's settings and drawings:
 
     sudo systemctl stop ledgrid
-    cd ~ && mv ~/ledgrid ~/ledgrid-0.2.0 && cp -a ~/ledgrid-before-session ~/ledgrid && rm -rf ~/ledgrid/state && cp -a ~/ledgrid-0.2.0/state ~/ledgrid-0.2.0/config.toml ~/ledgrid/ && echo "back in place"
+    cd ~ && mv ~/ledgrid ~/ledgrid-session && cp -a ~/ledgrid-before-session ~/ledgrid && rm -rf ~/ledgrid/state && cp -a ~/ledgrid-session/state ~/ledgrid-session/config.toml ~/ledgrid/ && echo "back in place"
     since=@$(date +%s.%6N)
     sudo systemctl start ledgrid
     timeout 30 journalctl -u ledgrid -f --no-tail --since "$since"
@@ -170,15 +172,58 @@ Must print `back in place`, and the log must show `connected to the MQTT broker`
 (the old version prints none).
 
 **If `back in place` does not appear:** an error that starts with `mv:` means that nothing was changed. After
-any other error, put 0.2.0 back. Your files are safe in `~/ledgrid-0.2.0`.
+any other error, put the session version back. Your files are safe in `~/ledgrid-session`.
 
     sudo systemctl stop ledgrid
-    test -d ~/ledgrid-0.2.0 && rm -rf ~/ledgrid && mv ~/ledgrid-0.2.0 ~/ledgrid && echo "0.2.0 is back"
+    test -d ~/ledgrid-session && rm -rf ~/ledgrid && mv ~/ledgrid-session ~/ledgrid && echo "session version is back"
     sudo systemctl start ledgrid
 
-**Before updating again:** go back first, check that the old version works, then remove the folders from last time:
+**Before doing all six steps again:** go back first, check that the old version works, then remove the folders from last time:
 
-    rm -rf ~/ledgrid-check ~/ledgrid-new ~/ledgrid-before-session ~/ledgrid-0.2.0
+    rm -rf ~/ledgrid-check ~/ledgrid-new ~/ledgrid-before-session ~/ledgrid-session
+
+## Update from 0.2.0 to 0.2.1
+
+In 0.2.1 the name of a stretch passes by without stopping. Nothing else changes. Run these on the Pi, one step
+at a time, with no alarm or timer running. If something else appears than the step says, stop there. Nothing
+that runs is changed before step 3. `~/ledgrid-before-session`, `config.toml`, `.env`, `state/` and `.venv/`
+stay as they are.
+
+**1. Check the start.**
+
+    grep -H "^__version__" ~/ledgrid/ledgrid/__init__.py
+    diff -rq ~/ledgrid ~/ledgrid-new -x .git -x .env -x config.toml -x state -x .venv -x __pycache__ -x '*.egg-info'
+    test -f ~/ledgrid-before-session/ledgrid/__init__.py && echo "old version is there"
+
+Must print: a line with `0.2.0`, then only `old version is there`.
+
+**2. Download the new version.**
+
+    git -C ~/ledgrid-new pull --ff-only
+    grep -H "^__version__" ~/ledgrid-new/ledgrid/__init__.py
+
+Must print: `Fast-forward` among the lines from git, and at the end a line with `0.2.1`.
+
+**3. Put the new code in place.**
+
+    sudo systemctl stop ledgrid
+    git -C ~/ledgrid-new archive HEAD | tar -x -C ~/ledgrid
+    diff -rq ~/ledgrid ~/ledgrid-new -x .git -x .env -x config.toml -x state -x .venv -x __pycache__ -x '*.egg-info'
+    since=@$(date +%s.%6N)
+    sudo systemctl start ledgrid
+    timeout 30 journalctl -u ledgrid -f --no-tail --since "$since"
+
+The `diff` must print nothing. The log, shown for 30 seconds, must show `ledgrid 0.2.1` and
+`connected to the MQTT broker`, and the grid must show what it showed before.
+
+**4. Look at the name.** It must pass by without stopping, also when it starts again.
+
+    cd ~/ledgrid
+    .venv/bin/ledgrid test-session stretch
+    .venv/bin/ledgrid test-session off
+
+**If something is wrong,** use "Going back" above. It puts back the version from before the sessions, as it did
+with 0.2.0.
 
 ## Config file
 
@@ -314,7 +359,7 @@ Home Assistant runs the session and keeps its clock. The grid only draws it, fro
 
 | Phase | Screen |
 |---|---|
-| `ready`, `position`, `stretch` | the name on top; below it the seconds, or M:SS above 99 (9:59 at most). The outer columns fill from the bottom with `progress`. In `position` the time is dim |
+| `ready`, `position`, `stretch` | the name passes by on top at one steady speed, without stopping; below it the seconds, or M:SS above 99 (9:59 at most). The outer columns fill from the bottom with `progress`. In `position` the time is dim |
 | `ask` | a pulsing question mark |
 | `settle`, `ending` | a still, soft glow |
 | `breathe` | a glow that grows over `in_s` and shrinks over `out_s` |

@@ -13,7 +13,7 @@ from ledgrid.config import Config
 from ledgrid.drawings import Drawings
 from ledgrid.engine import Engine
 from ledgrid.grid import Grid, NullOutput
-from ledgrid.layout import COLS, ROWS
+from ledgrid.layout import COLS, ROWS, xy_to_index
 from ledgrid.modes import Showing
 from ledgrid.power import estimate_amps
 from ledgrid.session import PHASES
@@ -64,6 +64,11 @@ class Rig:
     def bulbs(self):
         """What the bulbs get, after gamma, brightness and the limiter."""
         return self.grid.output.frame
+
+    def burning(self, rows=range(ROWS)):
+        """Where a bulb really gives light."""
+        bulbs = self.bulbs()
+        return {(x, y) for y in rows for x in range(COLS) if any(bulbs[xy_to_index(x, y)])}
 
 
 @pytest.fixture
@@ -217,20 +222,22 @@ def test_names_are_put_in_letters_the_font_has():
     assert digits.clean_text("\U0001f9d8") == ""
 
 
-def test_a_long_name_slides_by_whole_and_a_short_one_stands_still(rig):
-    def columns(text, t):
+@pytest.mark.parametrize("text", ["A", "HIP", "CAT COW", "HAMSTRING WITH TOWEL"])
+def test_a_text_passes_by_one_column_at_a_time_without_a_stop(rig, text):
+    def columns(step):
         rig.grid.clear()
-        digits.scroll_text(rig.grid, text, 0, (255, 255, 255), t)
-        return {x for x, _ in rig.lit()}
+        digits.scroll_text(rig.grid, text, 0, (255, 255, 255), (step + 0.5) / digits.SCROLL_SPEED)
+        return [[any(rig.grid.buf[y][x]) for y in range(5)] for x in range(COLS)]
 
-    assert columns("HIP", 0) == columns("HIP", 7.3)
-    text = "HAMSTRING WITH TOWEL"
     travel = digits.text_width(text) + digits.SCROLL_GAP
-    assert min(columns(text, 0)) == 0 and columns(text, 0) == columns(text, 0.9)
-    period = digits.SCROLL_WAIT + travel / digits.SCROLL_SPEED
-    assert columns(text, 0) == columns(text, period + 0.01)
-    last = digits.SCROLL_WAIT + (digits.text_width(text) - COLS) / digits.SCROLL_SPEED + 0.01
-    assert max(columns(text, last)) == COLS - 1       # its end comes into view
+    now = columns(0)
+    assert not any(map(any, now))                     # it comes in from the right
+    for step in range(1, COLS + 3 * travel):
+        before, now = now, columns(step)
+        assert now[:-1] == before[1:] and now != before
+        if step > COLS:
+            assert now == columns(step + travel)      # and round again
+    assert columns(COLS)[0] == [row[0] == "1" for row in digits.FONT[text[0]]]
 
 
 # --- the screens --------------------------------------------------------------
@@ -254,6 +261,7 @@ def test_stretch_shows_the_name_and_the_seconds(rig):
     rig.send("stretch", left=42)
     rig.show()
     assert picture(rig, range(5, 10), range(4, 11)) == written("42")
+    rig.show(COLS / digits.SCROLL_SPEED)              # the name has come in as far as the left edge
     assert picture(rig, range(0, 5), range(0, 11)) == written("CHI")
     rig.wait(33.5)
     rig.send("stretch", left=8.5)
@@ -305,9 +313,34 @@ def test_a_repeated_message_does_not_restart_the_name(rig):
     rig.send("stretch", name="Hamstring with towel")
     rig.show(0)
     assert picture(rig, range(5)) == before
-    rig.send("stretch", name="Hip flexor")
+    rig.send("stretch", name="Hip flexor")            # another name comes in from the right
     rig.show(0)
-    assert picture(rig, range(5), range(3)) == written("H")
+    assert not any("#" in row for row in picture(rig, range(5)))
+    rig.show(3 / digits.SCROLL_SPEED)
+    assert picture(rig, range(5), range(COLS - 3, COLS)) == written("H")
+
+
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("name", ["Hip", "Cat cow", "Hamstring with towel"])
+def test_the_name_never_stands_still(rig, name, paused):
+    """40 frames a second for 90 s, with the message sent again every 10 s."""
+    frames, last, moved = 40, None, None
+    for frame in range(90 * frames):
+        if frame % (10 * frames) == 0:
+            second = frame // frames
+            phase = ("ready", "position", "stretch")[second // 30]
+            rig.send(phase, name=name, left=120 - second, paused=paused, progress=second / 90)
+        rig.show(1 / frames)
+        rig.wait(1 / frames)
+        assert rig.burning(range(5)) == {(x, y) for x, y in rig.lit() if y < 5}   # none of it dark
+        now = picture(rig, range(5))
+        if last is not None and now != last:
+            assert [row[:-1] for row in now] == [row[1:] for row in last]     # one column on
+            # 5 frames a column. Adding up the frame times may round one to 4 or 6.
+            assert moved is None or 4 <= frame - moved <= 6
+            moved = frame
+        last = now
+        assert frame - (moved or 0) <= 6
 
 
 def test_breathing_follows_in_and_out(rig):
@@ -410,23 +443,28 @@ PHASE_LOOKS = [(p, [255, 120, 0], 128) for p in ("ready", "position", "stretch",
 def test_paused_is_dimmer_pulses_and_is_never_dark(rig, phase, color, brightness):
     look = {"color": color, "brightness": brightness, "name": "Hip"}
     rig.send(phase, **look)
-    rig.show()
-    running = rig.bulbs()
+    running = 0
+    for _ in range(160):                              # 4 s, so that the name has come in
+        rig.show()
+        running = max(running, max(map(max, rig.bulbs())))
+    # The name keeps moving: test_the_name_never_stands_still covers its rows.
+    rows = range(5, ROWS) if phase in ("ready", "position", "stretch") else range(ROWS)
+    shape = rig.burning(rows)
     rig.send(phase, paused=True, **look)
     peaks = set()
     for _ in range(160):                              # 4 s: more than one pulse
         rig.show()
         peaks.add(max(map(max, rig.bulbs())))
         if phase != "ask":                            # that one pulses by itself
-            assert [any(c) for c in rig.bulbs()] == [any(c) for c in running]
-    assert 0 < min(peaks) < max(peaks) < max(map(max, running)) or phase == "ask" and min(peaks) > 0
+            assert rig.burning(rows) == shape
+    assert 0 < min(peaks) < max(peaks) < running or phase == "ask" and min(peaks) > 0
 
 
 @pytest.mark.parametrize("phase", ["ready", "position", "stretch", "ask", "settle", "breathe",
                                    "quiet", "ending", "end"])
 def test_the_power_limit_and_the_cap_hold_in_every_phase(rig, phase):
     rig.send(phase, color=[255, 255, 255], brightness=9999, started_epoch=T0 - 4)
-    for _ in range(40):
+    for _ in range(160):                              # 4 s: the name comes all the way in
         rig.show()
         assert estimate_amps(rig.bulbs()) <= rig.engine.cfg.max_amps + 1e-6
         assert max(map(max, rig.bulbs())) <= 127

@@ -1,7 +1,7 @@
 """What the grid shows during a stretch and meditation session, one screen per phase.
 
-    ready, position, stretch   the name slides by on top, the time below it, and the two
-                               outer columns fill up with the share of the routine done
+    ready, position, stretch   the name passes by on top without a stop, the time below it, and
+                               the two outer columns fill up with the share of the routine done
     ask                        a pulsing question mark
     settle, ending             a still, soft glow
     breathe                    a glow that grows and shrinks with the breath
