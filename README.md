@@ -13,9 +13,9 @@ timers. The alarms work with the hub as it is. The timer countdown needs the hub
 One daemon (`ledgrid run`) owns the LEDs. Nothing else touches the strip.
 
 - A fixed-rate loop (40 frames a second) draws whatever is showing.
-- Priority, highest first: alarm ringing → timer finished → a number shown for a few seconds → a
-  timer counting down → your team's game → the mode you chose (effect, clock, number, sports, drawing). Alarms and a finished timer show
-  even when the display is switched off; a countdown shows only while it is on. When they end, what
+- Priority, highest first: alarm ringing → timer finished → a stretch or meditation session → a number
+  shown for a few seconds → a timer counting down → your team's game → the mode you chose (effect, clock,
+  number, sports, drawing). Alarms, a finished timer and a session show even when the display is switched off; a countdown shows only while it is on. When they end, what
   was showing before comes back.
 - The grid sets no alarms or timers. It shows the Smart Home Hub's.
 - Every frame goes through gamma correction, then brightness (your setting, under the cap in the
@@ -32,6 +32,7 @@ One daemon (`ledgrid run`) owns the LEDs. Nothing else touches the strip.
 | `ledgrid/digits.py` | digit font, numbers, clocks |
 | `ledgrid/modes.py` | what shows when (priority) |
 | `ledgrid/hub.py` | follows the Smart Home Hub's alarm and timer messages |
+| `ledgrid/session.py`, `ledgrid/session_screens.py` | the stretch and meditation session, and its screens |
 | `ledgrid/engine.py` | the display's state, commands, drawing |
 | `ledgrid/mqtt.py` | Home Assistant discovery, state and commands |
 | `ledgrid/api.py` | HTTP API for hand-drawn frames |
@@ -110,6 +111,62 @@ Useful commands: `journalctl -u ledgrid -f` (log), `sudo systemctl restart ledgr
 `sudo systemctl stop ledgrid`. Once a minute the log reports the frame time and whether the current
 limiter is dimming.
 
+## Update to the session version (0.2.0), and back
+
+Run these on the Pi, one step at a time, with no alarm or timer running. Each step says what must appear.
+If something else appears, stop there. Nothing is changed before step 5.
+
+**1. Compare the running code with the `pi-current` branch.**
+
+    git clone -b pi-current https://github.com/willsulli2004/ledgrid.git ~/ledgrid-check
+    diff -rq ~/ledgrid ~/ledgrid-check -x .git -x .env -x config.toml -x state -x .venv -x __pycache__ -x '*.egg-info'
+
+Must print: nothing after the clone, or only dotfiles such as `.gitignore`. **Anything else: stop.** The Pi
+then has changes that the new version lacks.
+
+**2. Keep a copy of everything.**
+
+    test -e ~/ledgrid-before-session && echo "STOP: there is a copy already" || { cp -a ~/ledgrid ~/ledgrid-before-session && echo "copy made"; }
+
+Must print: `copy made`.
+
+**3. Download the new version next to it.**
+
+    git clone -b milestone/M2-session-screens https://github.com/willsulli2004/ledgrid.git ~/ledgrid-new
+
+**4. Check that the service runs the code in `~/ledgrid`.**
+
+    ~/ledgrid/.venv/bin/python -I -c "import ledgrid; print(ledgrid.__file__)"
+
+Must print a path that ends in `/ledgrid/ledgrid/__init__.py`, without `site-packages`.
+
+**5. Put the new code in place.** This leaves `config.toml`, `.env`, `state/` and `.venv/` alone.
+
+    sudo systemctl stop ledgrid
+    git -C ~/ledgrid-new archive HEAD | tar -x -C ~/ledgrid
+    diff -rq ~/ledgrid ~/ledgrid-new -x .git -x .env -x config.toml -x state -x .venv -x __pycache__ -x '*.egg-info'
+    sudo systemctl start ledgrid
+    journalctl -u ledgrid -n 20 --no-pager
+
+The `diff` must print nothing. The log must show `ledgrid 0.2.0` and `connected to the MQTT broker`, and
+the grid must show what it showed before.
+
+**6. Try a screen.**
+
+    cd ~/ledgrid
+    .venv/bin/ledgrid test-session stretch
+    .venv/bin/ledgrid test-session off
+
+**Going back** to the version from before, with today's settings and drawings:
+
+    sudo systemctl stop ledgrid
+    cd ~ && mv ~/ledgrid ~/ledgrid-0.2.0 && cp -a ~/ledgrid-before-session ~/ledgrid && rm -rf ~/ledgrid/state && cp -a ~/ledgrid-0.2.0/state ~/ledgrid-0.2.0/config.toml ~/ledgrid/ && echo "back in place"
+    sudo systemctl start ledgrid
+    journalctl -u ledgrid -n 20 --no-pager
+
+Must print `back in place`, and the log must show `connected to the MQTT broker` without a version line
+(the old version prints none).
+
 ## Config file
 
 `config.toml` (copy of `config.example.toml`):
@@ -163,7 +220,7 @@ daemon connects. Nothing in Home Assistant's config needs to change.
 | Puck drop after start time | number | minutes from the listed start of a game to the real puck drop, for the first countdown. 8 by default. |
 | Game | sensor | the game in one line, such as `VGK vs SJS 2-1 period 2, VGK power play`. Useful in automations. |
 | Alert | switch | on shows the alarm display until switched off, so an automation can use the grid as an alert. |
-| Showing | sensor | what is on the display now: `alarm`, `timer_done`, `number`, `timer`, `effect`, `clock`, `sports`, `drawing`, `off`. |
+| Showing | sensor | what is on the display now: `alarm`, `timer_done`, `session`, `number`, `timer`, `effect`, `clock`, `sports`, `drawing`, `off`. |
 | Hub status | sensor | what the grid believes the hub is doing: `idle`, `timer running`, `timer paused`, `timer ringing`, `alarm ringing`. |
 
 The clock always shows Pacific time (`timezone` in the config), whatever the Pi's own time zone is,
@@ -214,6 +271,47 @@ The grid listens on the same broker for the hub's messages. It never publishes t
 
 To try the displays without the hub, on the Pi: `ledgrid test-timer 75`, `ledgrid test-ring on` /
 `off`, `ledgrid test-alarm on` / `off`.
+
+## Stretch and meditation sessions
+
+Home Assistant runs the session and keeps its clock. The grid only draws it, from one MQTT message on
+`ledgrid/session/set` (JSON, not retained):
+
+    {"phase": "stretch", "name": "Child's pose", "ends_epoch": 1798500000.0, "paused": false,
+     "seconds_left": null, "progress": 0.42, "color": [255, 120, 0], "brightness": 128,
+     "started_epoch": 1798499940.0, "in_s": 4, "out_s": 6, "stats": null}
+
+- Each message is the whole picture. Send it at every change and every 10 s: after 30 s without one the
+  grid drops the session and shows what it showed before. `{"phase": "none"}` ends it at once.
+- A session shows on a grid that is switched off, too. Mode, power and brightness stay as they were, and
+  changes made during a session show afterwards.
+- A message that cannot be used is refused with a warning in the log, and does not count for the 30 s.
+
+| Field | Meaning |
+|---|---|
+| `phase` | `ready`, `position`, `stretch`, `ask`, `settle`, `breathe`, `quiet`, `ending`, `end` or `none` |
+| `name` | the text on top. Accents are dropped, and other characters the font lacks become spaces |
+| `ends_epoch` | when the phase ends (seconds since 1970). Needed by `ready`, `position`, `stretch` and `quiet` |
+| `paused`, `seconds_left` | while paused, `seconds_left` holds the time left and `ends_epoch` is null |
+| `progress` | share of the routine done, 0 to 1 |
+| `color`, `brightness` | the look; brightness 1 to 255, under `max_brightness` and the current limiter like everything else |
+| `started_epoch` | when the phase began. The breathing and the two end screens follow it. After a pause, move it on by the length of the pause |
+| `in_s`, `out_s` | the breath, 0.5 to 60 s each. Needed by `breathe` |
+| `stats` | only with `end`: `{"stretch": {"streak": 12, "week": [1,1,0,1,0,0,0], "month": 18}, "meditation": {...}}`. Weeks start on Monday |
+
+| Phase | Screen |
+|---|---|
+| `ready`, `position`, `stretch` | the name on top; below it the seconds, or M:SS above 99 (9:59 at most). The outer columns fill from the bottom with `progress`. In `position` the time is dim |
+| `ask` | a pulsing question mark |
+| `settle`, `ending` | a still, soft glow |
+| `breathe` | a glow that grows over `in_s` and shrinks over `out_s` |
+| `quiet` | the minutes left, rounded up |
+| `end` | 5 s: the stretching streak left, the meditation streak right in the opposite colour, and a dot per weekday for each (row 7 stretching, row 9 meditation). Then the days this month. If a streak is 100 or more, the two show one after the other |
+| any, paused | the same screen, dimmed and pulsing slowly |
+
+Try it without Home Assistant, on the Pi: `ledgrid test-session stretch`, also `ready`, `position`,
+`ask`, `settle`, `breathe`, `quiet`, `ending`, `end` and `off`. Add `--paused` to see it paused. It ends by
+itself after ten minutes, or when a real session starts.
 
 ## Sports mode
 
@@ -270,8 +368,8 @@ The daemon serves a small HTTP API, so a phone widget can draw on the grid. It i
   survives a restart.
 - Brightness, gamma and the current limiter apply as they do to everything else. `GET` returns the
   colours before those, so it returns what was sent.
-- Alarms, finished timers and countdowns still show in front. The reply then adds
-  `"covered_by": "alarm"` (or `timer`, `timer_done`), and the drawing appears when they end.
+- Alarms, finished timers, sessions and countdowns still show in front. The reply then adds
+  `"covered_by": "alarm"` (or `timer`, `timer_done`, `session`), and the drawing appears when they end.
 - In `GET`, `mode` is the same as the Showing sensor.
 
 ### Saved drawings
