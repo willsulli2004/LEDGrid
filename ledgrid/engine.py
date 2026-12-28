@@ -23,6 +23,7 @@ from .modes import Mode, ModeManager, Showing
 from .palettes import PALETTES, sampler
 from .patterns import REGISTRY, Context, create, names
 from .session import Session
+from .session_screens import SessionScreen
 from .sports import Game, State
 from .sports.samples import sample
 from .sports.scoreboard import DROP_COUNTDOWN, Scoreboard
@@ -429,6 +430,8 @@ class Engine:
                               self._drop_delay)
         if showing is Showing.DRAWING:
             return self._draw_drawing
+        if showing is Showing.SESSION:
+            return SessionScreen(self.session)
         if showing is Showing.ALARM:
             return _alarm_frame
         if showing is Showing.TIMER_DONE:
@@ -466,8 +469,8 @@ class Engine:
                 self._shuffle_step(dt)
             # a colour or palette change does not restart an effect
             key = (showing, self.effect, self._shuffle_current if self.effect == SHUFFLE else None)
-        elif showing is Showing.SPORTS:
-            key = (showing,)                       # it follows the game by itself
+        elif showing in (Showing.SPORTS, Showing.SESSION):
+            key = (showing,)                       # these follow the game or the session
         else:
             key = (showing, self.color, self.number, self.clock_layout, self.clock_24h,
                    self.clock_color)
@@ -487,5 +490,6 @@ class Engine:
         self._t += dt
         self._frame(self.grid, self._t, dt)
         alert = showing in (Showing.ALARM, Showing.TIMER_DONE)
-        self.grid.brightness = 1.0 if alert else self.brightness / 255
+        brightness = self.session.brightness if showing is Showing.SESSION else self.brightness
+        self.grid.brightness = 1.0 if alert else brightness / 255
         self.grid.show()

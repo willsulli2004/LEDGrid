@@ -10,6 +10,7 @@ from ledgrid.engine import Engine
 from ledgrid.grid import Grid, NullOutput
 from ledgrid.layout import COLS, ROWS
 from ledgrid.modes import Showing
+from ledgrid.power import estimate_amps
 
 T0 = 1_800_000_000.0     # an arbitrary "now"
 STATS = {"stretch": {"streak": 12, "week": [1, 1, 0, 1, 0, 0, 0], "month": 18},
@@ -224,3 +225,218 @@ def test_a_long_name_slides_by_whole_and_a_short_one_stands_still(rig):
     assert columns(text, 0) == columns(text, period + 0.01)
     last = digits.SCROLL_WAIT + (digits.text_width(text) - COLS) / digits.SCROLL_SPEED + 0.01
     assert max(columns(text, last)) == COLS - 1       # its end comes into view
+
+
+# --- the screens --------------------------------------------------------------
+
+BLUE, RED = [60, 110, 255], [160, 0, 0]
+
+
+def picture(rig, rows, columns=range(COLS)):
+    """The lit bulbs as text, one line per row."""
+    lit = rig.lit()
+    return ["".join("#" if (x, y) in lit else "." for x in columns) for y in rows]
+
+
+def written(text, rows=5):
+    """How a text looks in the small font, for comparing with picture()."""
+    return [".".join(digits.FONT[ch][r].replace("1", "#").replace("0", ".") for ch in text)
+            for r in range(rows)]
+
+
+def test_stretch_shows_the_name_and_the_seconds(rig):
+    rig.send("stretch", left=42)
+    rig.show()
+    assert picture(rig, range(5, 10), range(4, 11)) == written("42")
+    assert picture(rig, range(0, 5), range(0, 11)) == written("CHI")
+    rig.wait(33.5)
+    rig.send("stretch", left=8.5)
+    rig.show()
+    assert picture(rig, range(5, 10), range(6, 9)) == written("9")      # rounded up
+
+
+def test_above_99_seconds_it_shows_minutes_and_seconds(rig):
+    def digits_of(left):
+        rig.send("stretch", left=left)
+        rig.show()
+        rows = range(5, 10)
+        return picture(rig, rows, range(1, 4)), picture(rig, rows, range(7, 14)), (5, 6) in rig.lit()
+
+    assert digits_of(100) == (written("1"), written("40"), True)
+    assert digits_of(125) == (written("2"), written("05"), True)
+    assert digits_of(600) == (written("9"), written("59"), True)        # 10:00 has no room
+    rig.send("stretch", left=99)
+    rig.show()
+    assert picture(rig, range(5, 10), range(4, 11)) == written("99")
+
+
+def test_position_counts_in_a_dim_colour(rig):
+    def brightest():
+        return max(max(rig.grid.buf[y][x]) for y in range(5, 10) for x in range(1, 14))
+
+    rig.send("position", left=10)
+    rig.show()
+    dim, shape = brightest(), picture(rig, range(5, 10), range(4, 11))
+    rig.send("stretch", left=10)
+    rig.show()
+    assert dim < 0.5 * brightest() and shape == written("10")
+
+
+@pytest.mark.parametrize("progress,rows", [(0, set()), (0.2, {9}), (0.5, {7, 8, 9}),
+                                           (1, {5, 6, 7, 8, 9}), (7, {5, 6, 7, 8, 9})])
+def test_progress_fills_the_outer_columns_from_the_bottom(rig, progress, rows):
+    rig.send("ready", left=120, progress=progress, name="")
+    rig.show()
+    for x in (0, COLS - 1):
+        assert {y for col, y in rig.lit() if col == x} == rows
+
+
+def test_a_repeated_message_does_not_restart_the_name(rig):
+    rig.send("position", name="Hamstring with towel")
+    for _ in range(100):
+        rig.show()
+    before = picture(rig, range(5))
+    rig.send("stretch", name="Hamstring with towel")
+    rig.show(0)
+    assert picture(rig, range(5)) == before
+    rig.send("stretch", name="Hip flexor")
+    rig.show(0)
+    assert picture(rig, range(5), range(3)) == written("H")
+
+
+def test_breathing_follows_in_and_out(rig):
+    rig.send("breathe", color=BLUE, brightness=64)
+
+    def light(at):
+        rig.wait(T0 + at - rig.wall.now)
+        rig.engine.session._heard = rig.mono.now
+        rig.show()
+        return sum(map(sum, rig.bulbs()))
+
+    curve = [light(second / 2) for second in range(21)]
+    assert curve[:9] == sorted(curve[:9]) and curve[0] * 5 < curve[8]          # 4 s in
+    assert curve[8:] == sorted(curve[8:], reverse=True)                        # 6 s out
+    assert curve[20] == curve[0] > 0
+    held = light(23)
+    rig.send("breathe", color=BLUE, brightness=64, paused=True, started_epoch=T0)
+    shapes = set()
+    for _ in range(5):                                # a pause holds the breath
+        rig.wait(1)
+        rig.show()
+        shapes.add(frozenset(rig.lit()))
+    assert len(shapes) == 1 and held
+
+
+@pytest.mark.parametrize("phase", ["settle", "ending"])
+def test_still_glow_does_not_move(rig, phase):
+    rig.send(phase, color=BLUE, brightness=64)
+    rig.show()
+    first = rig.bulbs()
+    rig.wait(7)
+    rig.show()
+    assert rig.bulbs() == first and any(map(any, first))
+
+
+def test_ask_pulses_a_question_mark(rig):
+    rig.send("ask")
+    seen = set()
+    for _ in range(100):
+        rig.show()
+        seen.add(max(map(max, rig.bulbs())))
+        assert len(rig.lit()) == 4 * sum(row.count("1") for row in digits.FONT["?"])
+    assert min(seen) > 0 and max(seen) > 3 * min(seen)
+
+
+def test_quiet_shows_only_the_minutes_rounded_up(rig):
+    for left, text in ((540, "9"), (481, "9"), (480, "8"), (1, "1"), (0, "0")):
+        rig.send("quiet", left=left, color=RED, brightness=20)
+        rig.show()
+        assert picture(rig, range(2, 7), range(6, 9)) == written(text)
+        assert len(rig.lit()) == "".join(written(text)).count("#")
+        assert max(map(max, rig.bulbs())) == 3        # dim, but not dark
+
+
+def test_the_end_shows_streaks_and_week_then_the_month(rig):
+    rig.send("end")
+    rig.show()
+    assert picture(rig, range(5), range(0, 7)) == written("12")
+    assert picture(rig, range(5), range(10, 13)) == written("9")
+    left, right = rig.grid.buf[0][4], rig.grid.buf[0][10]
+    assert left[0] > left[2] and right[2] > right[0]  # orange and blue
+    done = [[rig.grid.buf[y][x] in (left, right) for x in range(1, 14, 2)] for y in (7, 9)]
+    assert done == [[bool(d) for d in STATS[part]["week"]] for part in ("stretch", "meditation")]
+    rig.wait(4.9)
+    rig.show()
+    assert picture(rig, range(5), range(0, 7)) == written("12")
+    rig.send("end", started_epoch=T0)                 # a repeat does not start it over
+    rig.wait(0.1)
+    rig.show()
+    assert picture(rig, range(2, 7), range(0, 7)) == written("18")
+    assert picture(rig, range(2, 7), range(10, 13)) == written("7")
+    assert picture(rig, [9]) == ["#" * COLS]
+
+
+@pytest.mark.parametrize("stretch,meditation", [(100, 3), (5, 365), (1234, 1000)])
+def test_streaks_of_100_or_more_show_one_after_the_other(rig, stretch, meditation):
+    rig.send("end", stats={"stretch": {**STATS["stretch"], "streak": stretch},
+                           "meditation": {**STATS["meditation"], "streak": meditation}})
+
+    def number():
+        rig.show()
+        return [row.strip(".") for row in picture(rig, range(5))]
+
+    def wanted(streak):
+        return [row.strip(".") for row in written(str(min(streak, 999)))]
+
+    assert number() == wanted(stretch)
+    rig.wait(2.5)
+    assert number() == wanted(meditation)
+    rig.wait(2.5)
+    rig.show()
+    assert picture(rig, [9]) == ["#" * COLS]          # then the month as always
+
+
+PHASE_LOOKS = [(p, [255, 120, 0], 128) for p in ("ready", "position", "stretch", "ask", "end")] + [
+    ("settle", BLUE, 64), ("breathe", BLUE, 64), ("ending", BLUE, 64), ("quiet", RED, 20)]
+
+
+@pytest.mark.parametrize("phase,color,brightness", PHASE_LOOKS)
+def test_paused_is_dimmer_pulses_and_is_never_dark(rig, phase, color, brightness):
+    look = {"color": color, "brightness": brightness, "name": "Hip"}
+    rig.send(phase, **look)
+    rig.show()
+    running = rig.bulbs()
+    rig.send(phase, paused=True, **look)
+    peaks = set()
+    for _ in range(160):                              # 4 s: more than one pulse
+        rig.show()
+        peaks.add(max(map(max, rig.bulbs())))
+        if phase != "ask":                            # that one pulses by itself
+            assert [any(c) for c in rig.bulbs()] == [any(c) for c in running]
+    assert 0 < min(peaks) < max(peaks) < max(map(max, running)) or phase == "ask" and min(peaks) > 0
+
+
+@pytest.mark.parametrize("phase", ["ready", "position", "stretch", "ask", "settle", "breathe",
+                                   "quiet", "ending", "end"])
+def test_the_power_limit_and_the_cap_hold_in_every_phase(rig, phase):
+    rig.send(phase, color=[255, 255, 255], brightness=9999, started_epoch=T0 - 4)
+    for _ in range(40):
+        rig.show()
+        assert estimate_amps(rig.bulbs()) <= rig.engine.cfg.max_amps + 1e-6
+        assert max(map(max, rig.bulbs())) <= 127
+    if phase == "breathe":
+        assert rig.grid.limiter_scale < 1             # the limiter was really at work
+
+
+def test_the_lights_own_brightness_is_back_after_the_session(rig):
+    rig.engine.handle({"cmd": "light", "brightness": 200})
+    rig.send("quiet", brightness=20)
+    rig.show()
+    assert rig.grid.brightness == 20 / 255
+    rig.engine.handle({"cmd": "alert", "state": "ON"})
+    rig.show()
+    assert rig.grid.brightness == 1.0                 # an alarm stays bright
+    rig.engine.handle({"cmd": "alert", "state": "OFF"})
+    rig.send("none")
+    rig.show()
+    assert rig.grid.brightness == 200 / 255
