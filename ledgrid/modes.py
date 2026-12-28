@@ -1,11 +1,11 @@
 """Decides what the grid shows.
 
 Priority, highest first:
-    alarm ringing -> timer finished -> temporary number -> timer countdown
-    -> a team's game -> user mode.
+    alarm ringing -> timer finished -> stretch or meditation session
+    -> temporary number -> timer countdown -> a team's game -> user mode.
 
 Alarms and a finished timer show even when the display is switched off, since
-they are alerts. A countdown or a game shows only while the display is on. When any of
+they are alerts. So does a session. A countdown or a game shows only while the display is on. When any of
 them ends, whatever was showing before comes back: the user's mode and power
 state are never changed by them.
 """
@@ -26,6 +26,7 @@ class Mode(str, Enum):
 class Showing(str, Enum):
     ALARM = "alarm"
     TIMER_DONE = "timer_done"
+    SESSION = "session"
     NUMBER = "number"
     TIMER = "timer"
     EFFECT = "effect"
@@ -42,6 +43,7 @@ class ModeManager:
         self.power = True
         self.alarm_ringing = False
         self.timer_done = False
+        self.session_active = False    # Home Assistant is running a session
         self.timer_active = False      # a countdown is running or paused
         self.game_on = False           # one of the teams is playing, or just finished
         self._temp_number_until: float | None = None
@@ -67,6 +69,8 @@ class ModeManager:
             return Showing.ALARM
         if self.timer_done:
             return Showing.TIMER_DONE
+        if self.session_active:
+            return Showing.SESSION
         if not self.power:
             return Showing.OFF
         if self.temp_number_active():

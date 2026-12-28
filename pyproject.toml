@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ledgrid"
-version = "0.1.0"
+version = "0.2.1"
 description = "15x10 WS2811 smart display for Home Assistant (Raspberry Pi 5)"
 requires-python = ">=3.11"
 dependencies = [

@@ -29,6 +29,13 @@ And these pretend that a team is playing, for two minutes at most:
     ledgrid test-game live       also: goal, power-play, penalty-kill, stoppage,
                                  last-minutes, break, drop, overtime, away, win,
                                  loss, next, off
+
+And these pretend that Home Assistant runs a stretch or meditation session, for ten
+minutes at most:
+
+    ledgrid test-session stretch [--paused]
+                                 also: ready, position, ask, settle, breathe, quiet,
+                                 ending, end, off
 """
 
 import argparse
@@ -42,6 +49,7 @@ from pathlib import Path
 from .config import load_config
 from .palettes import PALETTES
 from .patterns import REGISTRY
+from .session_samples import SAMPLES as SESSION_SAMPLES
 from .sports.nhl import NAMES
 from .sports.samples import SAMPLES
 
@@ -132,6 +140,9 @@ def main(argv: list[str] | None = None) -> int:
         "state", choices=["on", "off"])
     sub.add_parser("test-game", help="show a pretend game").add_argument(
         "kind", choices=[*SAMPLES, "off"])
+    session_p = sub.add_parser("test-session", help="show a pretend stretch or meditation session")
+    session_p.add_argument("phase", choices=[*SESSION_SAMPLES, "off"])
+    session_p.add_argument("--paused", action="store_true", help="as it looks while paused")
     args = ap.parse_args(argv)
 
     if args.command == "patterns":
@@ -177,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
                                                            "ringing": args.state == "on"}},
         "test-alarm": lambda: {"cmd": "alert", "state": args.state},
         "test-game": lambda: {"cmd": "test_game", "kind": args.kind},
+        "test-session": lambda: {"cmd": "test_session", "phase": args.phase,
+                                 "paused": args.paused},
     }[args.command]()
     return send(cfg.control_port, cmd)
 

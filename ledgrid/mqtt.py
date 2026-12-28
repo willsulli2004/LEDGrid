@@ -23,6 +23,9 @@ Topics (with the default device_id "ledgrid"):
     ledgrid/showing/state          what is on the display right now
     ledgrid/hub/state              what the grid believes the hub is doing
 
+    ledgrid/session/set            JSON, the whole picture of a stretch or meditation
+                                   session, for automations (see session.py)
+
 It also listens to the Smart Home Hub (see hub.py): hub/alarm/start,
 hub/alarm/stop, hub/alarm/schedule and hub/timer/state.
 
@@ -189,7 +192,7 @@ def command_topics(cfg: Config) -> list[str]:
     keys = ("light", "mode", "effect", "number", "number_seconds", "speed", "palette",
             "saved_drawing", "shuffle_seconds", "clock_layout", "clock_color",
             "sports_team", "sports_final_minutes", "sports_drop_minutes") + SWITCHES
-    return ([f"{base}/{key}/set" for key in keys] + [f"{base}/show_number"]
+    return ([f"{base}/{key}/set" for key in keys] + [f"{base}/show_number", f"{base}/session/set"]
             + [f"{cfg.hub_topic_prefix}/{name}" for name in HUB_TOPICS])
 
 
@@ -233,6 +236,9 @@ def parse_command(cfg: Config, topic: str, payload: str) -> dict | None:
             if topic == f"{cfg.hub_topic_prefix}/{name}":
                 data = json.loads(payload)
                 return {"cmd": cmd, "data": data} if isinstance(data, dict) else None
+        if topic == f"{base}/session/set":
+            data = json.loads(payload)
+            return {"cmd": "session", "data": data} if isinstance(data, dict) else None
         if topic == f"{base}/show_number":
             data = json.loads(payload)
             if not isinstance(data, dict):

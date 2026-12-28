@@ -1,4 +1,4 @@
-"""Numbers and clocks, from the original digits.py.
+"""Numbers, clocks and text, from the original digits.py.
 
 Every mode is a factory that returns frame(grid, t, dt), like the patterns.
 The clocks take `now_fn`, which returns the current local time, so tests can
@@ -7,6 +7,7 @@ supply a fake clock.
 
 import colorsys
 import math
+import unicodedata
 from datetime import datetime
 from typing import Callable
 
@@ -14,6 +15,8 @@ from .color import hsv, scale
 from .layout import COLS, ROWS
 
 # 3x5 font. Doubled to 6x10 it fills the whole panel height for 2-digit numbers.
+# M, N, Q and W are wider and the apostrophe is narrower: use text_width and draw_text
+# for words that may hold them.
 FONT = {
     "0": ["111", "101", "101", "101", "111"],
     "1": ["010", "110", "010", "010", "111"],
@@ -40,9 +43,27 @@ FONT = {
     "O": ["111", "101", "101", "101", "111"],
     "S": ["111", "100", "111", "001", "111"],
     "T": ["111", "010", "010", "010", "010"],
+    "D": ["110", "101", "101", "101", "110"],
+    "J": ["001", "001", "001", "101", "111"],
+    "M": ["10001", "11011", "10101", "10001", "10001"],
+    "N": ["1001", "1101", "1011", "1001", "1001"],
+    "P": ["111", "101", "111", "100", "100"],
+    "Q": ["1110", "1010", "1010", "1010", "1111"],
+    "R": ["110", "101", "110", "101", "101"],
+    "U": ["101", "101", "101", "101", "111"],
+    "V": ["101", "101", "101", "101", "010"],
+    "W": ["10001", "10001", "10101", "11011", "10001"],
+    "X": ["101", "101", "010", "101", "101"],
+    "Y": ["101", "101", "010", "010", "010"],
+    "Z": ["111", "001", "010", "100", "111"],
+    "'": ["1", "1", "0", "0", "0"],
+    "?": ["111", "001", "011", "000", "010"],
 }
 
 NUMBER_MIN, NUMBER_MAX = -999, 9999  # what fits: at most 4 characters
+
+SCROLL_SPEED = 8.0                   # columns a second
+SCROLL_GAP = 9                       # dark columns between two rounds
 
 
 # ---- color -----------------------------------------------------------------
@@ -66,6 +87,36 @@ def draw_char(g, ch, x0, y0, color_fn, t, size=1):
                     for dx in range(size):
                         x, y = x0 + c * size + dx, y0 + r * size + dy
                         g.set(x, y, color_fn(x, y, t))
+
+
+def clean_text(text: str) -> str:
+    """The text in letters the font has. Phones type a curly apostrophe; accents are dropped."""
+    text = unicodedata.normalize("NFKD", text.replace("\u2019", "'").replace("\u2018", "'"))
+    text = "".join(ch for ch in text if not unicodedata.combining(ch)).upper()
+    return " ".join("".join(ch if ch in FONT else " " for ch in text).split())
+
+
+def text_width(text: str) -> int:
+    return sum(len(FONT[ch][0]) + 1 for ch in text) - 1
+
+
+def draw_text(g, text: str, x: int, y: int, color) -> None:
+    """Text in one colour from column x, which may lie off the grid."""
+    for ch in text:
+        width = len(FONT[ch][0])
+        if -width < x < COLS:
+            draw_char(g, ch, x, y, lambda px, py, t: color, 0.0)
+        x += width + 1
+
+
+def scroll_text(g, text: str, y: int, color, t: float) -> None:
+    """One line of text at one steady speed: in from the right, out on the left, over and over."""
+    travel = text_width(text) + SCROLL_GAP
+    x = COLS - int(t * SCROLL_SPEED)
+    x += max(0, -x // travel) * travel   # skip the rounds that have gone by
+    while x < COLS:                      # the next round follows behind it
+        draw_text(g, text, x, y, color)
+        x += travel
 
 
 def fits(n) -> bool:
