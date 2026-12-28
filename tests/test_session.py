@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from ledgrid import mqtt
+from ledgrid import digits, mqtt
 from ledgrid.config import Config
 from ledgrid.engine import Engine
 from ledgrid.grid import Grid, NullOutput
@@ -189,3 +189,38 @@ def test_the_grid_counts_by_itself_and_a_pause_stands_still(rig):
     rig.send("stretch", left=15, started_epoch=T0 + 8)
     rig.wait(20)
     assert session.seconds_left() == 0 and session.elapsed() == 25
+
+
+# --- text ---------------------------------------------------------------------
+
+def test_the_font_has_every_letter_and_no_two_look_the_same():
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'?-"
+    shapes = {}
+    for ch in letters:
+        rows = digits.FONT[ch]
+        assert len(rows) == 5 and len({len(row) for row in rows}) == 1
+        shapes.setdefault(tuple(rows), []).append(ch)
+    # The old O is the 0, and the old S is the 5. Nothing new looks like anything else.
+    assert sorted(v for v in shapes.values() if len(v) > 1) == [["O", "0"], ["S", "5"]]
+
+
+def test_names_are_put_in_letters_the_font_has():
+    assert digits.clean_text("Child\u2019s pose") == "CHILD'S POSE"
+    assert digits.clean_text("  \u00c9tir\u00e9 (90/90) \U0001f9d8 ") == "ETIRE 90 90"
+    assert digits.clean_text("\U0001f9d8") == ""
+
+
+def test_a_long_name_slides_by_whole_and_a_short_one_stands_still(rig):
+    def columns(text, t):
+        rig.grid.clear()
+        digits.scroll_text(rig.grid, text, 0, (255, 255, 255), t)
+        return {x for x, _ in rig.lit()}
+
+    assert columns("HIP", 0) == columns("HIP", 7.3)
+    text = "HAMSTRING WITH TOWEL"
+    travel = digits.text_width(text) + digits.SCROLL_GAP
+    assert min(columns(text, 0)) == 0 and columns(text, 0) == columns(text, 0.9)
+    period = digits.SCROLL_WAIT + travel / digits.SCROLL_SPEED
+    assert columns(text, 0) == columns(text, period + 0.01)
+    last = digits.SCROLL_WAIT + (digits.text_width(text) - COLS) / digits.SCROLL_SPEED + 0.01
+    assert max(columns(text, last)) == COLS - 1       # its end comes into view
