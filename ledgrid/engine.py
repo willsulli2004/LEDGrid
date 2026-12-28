@@ -22,6 +22,7 @@ from .layout import COLS, NUM_PIXELS
 from .modes import Mode, ModeManager, Showing
 from .palettes import PALETTES, sampler
 from .patterns import REGISTRY, Context, create, names
+from .session import Session
 from .sports import Game, State
 from .sports.samples import sample
 from .sports.scoreboard import DROP_COUNTDOWN, Scoreboard
@@ -74,6 +75,7 @@ class Engine:
         self.modes = ModeManager(mono)
         self.hub = HubState(wall, cfg.alarm_timeout_minutes * 60,
                             cfg.timer_ring_timeout_minutes * 60)
+        self.session = Session(wall, mono)         # the stretch or meditation session
         self.clock_layout = cfg.clock_layout
         self.clock_24h = cfg.clock_24h
         self.clock_color = CLOCK_COLORS[0]         # also used by the timer countdown
@@ -138,6 +140,7 @@ class Engine:
                 "hub_alarm_start": lambda c: self.hub.alarm_start(c["data"]),
                 "hub_alarm_stop": lambda c: self.hub.alarm_stop(c["data"]),
                 "hub_alarm_schedule": lambda c: self.hub.schedule(c["data"]),
+                "session": lambda c: self.session.message(c["data"]),
                 "hub_timer": lambda c: self.hub.timer_state(c["data"]),
             }.get(cmd.get("cmd"))
             if handler is None:
@@ -146,7 +149,8 @@ class Engine:
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as err:
             log.warning("refused command %r: %s", cmd, err)
             return str(err)
-        self.changed = True
+        if cmd["cmd"] != "session":                # repeated every 10 s, and nothing of it is saved
+            self.changed = True
         return None
 
     def _choose(self, mode: Mode) -> None:
@@ -446,6 +450,7 @@ class Engine:
         self.modes.alarm_ringing = self.alert or (self.show_alarms and self.hub.alarm_ringing())
         self.modes.timer_done = self.show_timers and self.hub.timer_ringing()
         self.modes.timer_active = self.show_timers and self.hub.countdown() is not None
+        self.modes.session_active = self.session.active()
         game = self.game
         game_on = self._game_on()
         summary = game.summary() if game else "no game"
