@@ -343,6 +343,25 @@ def test_the_name_never_stands_still(rig, name, paused):
         assert frame - (moved or 0) <= 6
 
 
+@pytest.mark.parametrize("phase", ["ready", "position", "stretch"])
+@pytest.mark.parametrize("name", ["Hip", "Hamstring with towel"])
+def test_a_pause_or_resume_does_not_restart_or_move_the_name(rig, name, phase):
+    """Next to a session that is never paused, the name is in the same place in every frame."""
+    steady, frames, seen = Rig(), 40, set()
+    changes = {0: False, 130: True, 330: False, 415: True, 500: False}      # frame: paused
+    for frame in range(700):
+        if frame in changes:
+            for each, paused in ((steady, False), (rig, changes[frame])):
+                assert each.send(phase, name=name, left=60, paused=paused) is None
+        for each in (steady, rig):
+            each.show(1 / frames)
+            each.wait(1 / frames)
+        now = picture(rig, range(5))
+        assert now == picture(steady, range(5)), f"frame {frame}"
+        seen.add(tuple(now))
+    assert len(seen) > COLS                           # it did move
+
+
 def test_breathing_follows_in_and_out(rig):
     rig.send("breathe", color=BLUE, brightness=64)
 

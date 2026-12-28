@@ -158,6 +158,10 @@ show `ledgrid 0.2.1` and `connected to the MQTT broker`, and the grid must show 
 
     cd ~/ledgrid
     .venv/bin/ledgrid test-session stretch
+
+Look at the grid first: the name comes in from the right and passes by without stopping. Only then switch
+it off:
+
     .venv/bin/ledgrid test-session off
 
 **Going back** to the version from before, with today's settings and drawings:
@@ -220,6 +224,10 @@ The `diff` must print nothing. The log, shown for 30 seconds, must show `ledgrid
 
     cd ~/ledgrid
     .venv/bin/ledgrid test-session stretch
+
+Look at the grid first: the name comes in from the right and passes by without stopping. Only then switch
+it off:
+
     .venv/bin/ledgrid test-session off
 
 **If something is wrong,** use "Going back" above. It puts back the version from before the sessions, as it did
