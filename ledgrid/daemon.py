@@ -13,6 +13,7 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 
+from . import __version__
 from .api import open_api
 from .config import Config
 from .drawings import Drawings
@@ -79,6 +80,7 @@ def drain_control_socket(sock: socket.socket, engine: Engine) -> None:
 
 def run(cfg: Config, sim: bool = False, use_mqtt: bool = True, headless: bool = False,
         seconds: float | None = None) -> None:
+    log.info("ledgrid %s", __version__)
     output = NullOutput() if headless else SimOutput() if sim else NeoPixelOutput(cfg.pin)
     grid = Grid(output, cfg.max_brightness, cfg.max_amps, cfg.ma_per_bulb, cfg.idle_ma_per_bulb)
     state_path = Path(cfg.state_file)

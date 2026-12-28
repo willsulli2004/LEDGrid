@@ -1,16 +1,22 @@
 """The stretch and meditation session: Home Assistant runs it, the grid draws it."""
 
 import json
+import threading
+import urllib.request
+from pathlib import Path
 
 import pytest
 
-from ledgrid import digits, mqtt
+from ledgrid import __version__, digits, mqtt
+from ledgrid.api import FrameApi
 from ledgrid.config import Config
+from ledgrid.drawings import Drawings
 from ledgrid.engine import Engine
 from ledgrid.grid import Grid, NullOutput
 from ledgrid.layout import COLS, ROWS
 from ledgrid.modes import Showing
 from ledgrid.power import estimate_amps
+from ledgrid.session import PHASES
 
 T0 = 1_800_000_000.0     # an arbitrary "now"
 STATS = {"stretch": {"streak": 12, "week": [1, 1, 0, 1, 0, 0, 0], "month": 18},
@@ -440,3 +446,88 @@ def test_the_lights_own_brightness_is_back_after_the_session(rig):
     rig.send("none")
     rig.show()
     assert rig.grid.brightness == 200 / 255
+
+
+# --- pretend sessions -----------------------------------------------------------
+
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("phase", PHASES)
+def test_a_pretend_session_repeats_itself_for_ten_minutes(rig, phase, paused):
+    assert rig.engine.handle({"cmd": "test_session", "phase": phase, "paused": paused}) is None
+    for _ in range(599):
+        assert rig.show() is Showing.SESSION and any(map(any, rig.bulbs()))
+        assert rig.engine.session.phase == phase and rig.engine.session.paused is paused
+        rig.wait(1)
+    rig.wait(1)
+    assert rig.show() is Showing.EFFECT
+
+
+def test_a_pretend_session_starts_over_and_can_be_switched_off(rig):
+    rig.engine.handle({"cmd": "light", "state": "OFF"})
+    rig.engine.handle({"cmd": "test_session", "phase": "position"})
+    rig.wait(9)
+    rig.show()
+    assert rig.engine.session.seconds_left() == 1
+    rig.wait(2)
+    rig.show()
+    assert rig.engine.session.seconds_left() == 9
+    assert rig.engine.handle({"cmd": "test_session", "phase": "dance"})
+    assert rig.show() is Showing.SESSION
+    rig.engine.handle({"cmd": "test_session", "phase": "off"})
+    assert rig.show() is Showing.OFF
+
+
+def test_a_real_session_wins_over_a_pretend_one(rig):
+    rig.engine.handle({"cmd": "test_session", "phase": "breathe"})
+    rig.send("stretch")
+    rig.wait(20)
+    rig.show()
+    assert rig.engine.session.phase == "stretch"
+    assert rig.engine.handle({"cmd": "test_session", "phase": "breathe"})      # refused
+    rig.engine.handle({"cmd": "test_session", "phase": "off"})                 # not its business
+    assert rig.show() is Showing.SESSION
+    rig.wait(10)
+    assert rig.show() is Showing.EFFECT               # the 30 s drop still counts
+
+
+# --- the frame API --------------------------------------------------------------
+
+def test_the_frame_api_during_a_session(rig, tmp_path):
+    api = FrameApi(0, Drawings(tmp_path / "drawings.json"))
+    url = f"http://127.0.0.1:{api.port}/frame"
+    pixels = ["#FF0000"] * 15 + ["#000000"] * 135
+
+    def call(body=None):
+        """One HTTP request, with the display loop run by hand until it is answered."""
+        replies = []
+
+        def ask():
+            data = None if body is None else json.dumps(body).encode()
+            with urllib.request.urlopen(url, data, timeout=5) as reply:
+                replies.append((reply.status, json.loads(reply.read())))
+
+        thread = threading.Thread(target=ask)
+        thread.start()
+        while thread.is_alive():
+            api.apply(rig.engine)
+            rig.show(0)
+            api.answer(rig.engine)
+            thread.join(0.005)
+        return replies[0]
+
+    try:
+        rig.send("stretch")
+        status, data = call()
+        assert status == 200 and set(data) == {"pixels", "mode"} and data["mode"] == "session"
+        assert data["pixels"] == rig.grid.hex_pixels() and len(set(data["pixels"])) > 1
+        assert call({"pixels": pixels}) == (200, {"ok": True, "covered_by": "session"})
+        assert call()[1]["mode"] == "session"
+        rig.send("none")
+        assert call() == (200, {"pixels": pixels, "mode": "drawing"})
+    finally:
+        api.stop()
+
+
+def test_the_version_is_the_same_everywhere():
+    text = (Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'version = "{__version__}"' in text

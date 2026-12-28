@@ -22,7 +22,8 @@ from .layout import COLS, NUM_PIXELS
 from .modes import Mode, ModeManager, Showing
 from .palettes import PALETTES, sampler
 from .patterns import REGISTRY, Context, create, names
-from .session import Session
+from .session import RESEND, TEST_SECONDS, Session
+from .session_samples import sample as session_sample
 from .session_screens import SessionScreen
 from .sports import Game, State
 from .sports.samples import sample
@@ -77,6 +78,8 @@ class Engine:
         self.hub = HubState(wall, cfg.alarm_timeout_minutes * 60,
                             cfg.timer_ring_timeout_minutes * 60)
         self.session = Session(wall, mono)         # the stretch or meditation session
+        self.mono = mono
+        self._test_session: dict | None = None     # a pretend session, see _cmd_test_session
         self.clock_layout = cfg.clock_layout
         self.clock_24h = cfg.clock_24h
         self.clock_color = CLOCK_COLORS[0]         # also used by the timer countdown
@@ -141,7 +144,8 @@ class Engine:
                 "hub_alarm_start": lambda c: self.hub.alarm_start(c["data"]),
                 "hub_alarm_stop": lambda c: self.hub.alarm_stop(c["data"]),
                 "hub_alarm_schedule": lambda c: self.hub.schedule(c["data"]),
-                "session": lambda c: self.session.message(c["data"]),
+                "session": self._cmd_session,
+                "test_session": self._cmd_test_session,
                 "hub_timer": lambda c: self.hub.timer_state(c["data"]),
             }.get(cmd.get("cmd"))
             if handler is None:
@@ -228,6 +232,39 @@ class Engine:
         kind, now = cmd["kind"], self.wall()
         self._test_game = None if kind == "off" else sample(kind, now)
         self._test_until = now + TEST_GAME_SECONDS
+
+    def _cmd_session(self, cmd: dict) -> None:
+        self.session.message(cmd["data"])
+        self._test_session = None                  # a real session ends a pretend one
+
+    def _cmd_test_session(self, cmd: dict) -> None:
+        phase, paused, now = cmd["phase"], bool(cmd.get("paused")), self.wall()
+        if phase == "off":
+            if self._test_session is not None:     # it leaves a real session alone
+                self._test_session = None
+                self.session.clear()
+            return
+        if self.session.active() and self._test_session is None:
+            raise ValueError("a real session is running")
+        data = session_sample(phase, now, now, paused)
+        self.session.clear()
+        self.session.message(data)
+        self._test_session = {"phase": phase, "paused": paused, "start": now, "began": now,
+                              "sent": self.mono(), "until": self.mono() + TEST_SECONDS}
+
+    def _repeat_test_session(self) -> None:
+        """Send the pretend session's message again, as Home Assistant would."""
+        test, steady = self._test_session, self.mono()
+        if test is None:
+            return
+        if steady >= test["until"]:
+            self._test_session = None
+            self.session.clear()
+            return
+        data = session_sample(test["phase"], test["start"], self.wall(), test["paused"])
+        if steady - test["sent"] >= RESEND or data["started_epoch"] != test["began"]:
+            self.session.message(data)
+            test["sent"], test["began"] = steady, data["started_epoch"]
 
     def _cmd_sports_drop_minutes(self, cmd: dict) -> None:
         minutes = float(cmd["minutes"])
@@ -453,6 +490,7 @@ class Engine:
         self.modes.alarm_ringing = self.alert or (self.show_alarms and self.hub.alarm_ringing())
         self.modes.timer_done = self.show_timers and self.hub.timer_ringing()
         self.modes.timer_active = self.show_timers and self.hub.countdown() is not None
+        self._repeat_test_session()
         self.modes.session_active = self.session.active()
         game = self.game
         game_on = self._game_on()
